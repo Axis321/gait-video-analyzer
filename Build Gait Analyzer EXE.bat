@@ -36,7 +36,7 @@ if errorlevel 1 goto model_failed
 
 :build
 echo Building the standalone Windows app. This can take several minutes...
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name GaitAnalysisClinician --add-data "models\pose_landmarker_lite.task;models" --collect-all mediapipe --hidden-import mediapipe.tasks.python.vision.pose_landmarker ui.py
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name GaitAnalysisClinician --add-data "models\pose_landmarker_lite.task;models" --add-data "THIRD_PARTY_NOTICES.md;." --collect-all mediapipe --hidden-import mediapipe.tasks.python.vision.pose_landmarker ui.py
 if errorlevel 1 goto build_failed
 where ISCC.exe >nul 2>nul
 if errorlevel 1 goto exe_only

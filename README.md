@@ -65,3 +65,5 @@ The script reports a subject-held-out evaluation and saves a demo model. With ve
 - [CASIA Gait Database](http://www.cbsr.ia.ac.cn/english/Gait%20Databases.asp) is a commonly used research dataset. Access and usage restrictions apply; use data only under the dataset's terms and applicable consent/privacy rules.
 
 The links above are reference implementations and dataset information, not cloned dependencies. The repository contains no patient video or dataset files.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled software and model licensing references.

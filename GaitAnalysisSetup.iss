@@ -1,6 +1,6 @@
 #define AppName "Gait Video Analyzer"
 #define AppVersion "0.3.0"
-#define AppExe "GaitAnalysisClinician.exe"
+#define AppExe "GaitAnalyzer_Updated.exe"
 
 [Setup]
 AppId={{FF17BFE8-3B92-4F1F-9A2D-850A12214823}

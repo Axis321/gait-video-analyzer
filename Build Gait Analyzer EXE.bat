@@ -36,20 +36,20 @@ if errorlevel 1 goto model_failed
 
 :build
 echo Building the standalone Windows app. This can take several minutes...
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name GaitAnalysisClinician --add-data "models\pose_landmarker_lite.task;models" --add-data "THIRD_PARTY_NOTICES.md;." --collect-all mediapipe --hidden-import mediapipe.tasks.python.vision.pose_landmarker ui.py
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name GaitAnalyzer_Updated --add-data "models\pose_landmarker_lite.task;models" --add-data "THIRD_PARTY_NOTICES.md;." --collect-all mediapipe --hidden-import mediapipe.tasks.python.vision.pose_landmarker ui.py
 if errorlevel 1 goto build_failed
 where ISCC.exe >nul 2>nul
 if errorlevel 1 goto exe_only
 ISCC.exe GaitAnalysisSetup.iss
 if errorlevel 1 goto installer_failed
 echo.
-echo Finished: dist\GaitAnalysisClinician.exe
+echo Finished: dist\GaitAnalyzer_Updated.exe
 echo Installer: dist\installer\GaitVideoAnalyzerSetup-x64.exe
 pause
 exit /b 0
 
 :exe_only
-echo Built portable EXE: dist\GaitAnalysisClinician.exe
+echo Built portable EXE: dist\GaitAnalyzer_Updated.exe
 echo To create the Windows installer EXE too, install Inno Setup and run this file again.
 pause
 exit /b 0

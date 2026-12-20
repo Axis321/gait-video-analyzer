@@ -25,9 +25,9 @@ On Windows, double-click `Start Gait Analyzer.bat` instead. On first launch it c
 
 ## Build a standalone EXE
 
-On a Windows computer with 64-bit Python 3.15 installed, double-click `Build Gait Analyzer EXE.bat`. It installs PyInstaller into `.venv`, downloads the model if needed, and packages the UI, analysis code, dependencies, and model into `dist\GaitAnalysisClinician.exe`. The EXE does not need Python installed on the computer where it runs. Build on Windows to create a Windows EXE; PyInstaller is not a cross-compiler. The EXE writes results under an `output` folder next to the EXE by default. If Inno Setup is installed, the same script also builds `dist\installer\GaitVideoAnalyzerSetup-x64.exe` with shortcuts.
+On a Windows computer with 64-bit Python 3.15 installed, double-click `Build Gait Analyzer EXE.bat`. It installs PyInstaller into `.venv`, downloads the model if needed, and packages the UI, analysis code, dependencies, and model into `dist\GaitAnalyzer_Updated.exe`. The EXE does not need Python installed on the computer where it runs. Build on Windows to create a Windows EXE; PyInstaller is not a cross-compiler. The EXE writes results under an `output` folder next to the EXE by default. If Inno Setup is installed, the same script also builds `dist\installer\GaitVideoAnalyzerSetup-x64.exe` with shortcuts.
 
-The prebuilt Windows x64 EXE is available on the [v0.3.0 release page](https://github.com/user2453/gait-video-analyzer/releases/tag/v0.3.0).
+The prebuilt Windows x64 EXE is available on the [v0.3.1 release page](https://github.com/user2453/gait-video-analyzer/releases/tag/v0.3.1).
 
 In the app, choose a video, choose an output folder if desired, and click **Analyze video**. Results and saved file paths appear in the result panel. Use **Open output folder** to view the generated files.
 

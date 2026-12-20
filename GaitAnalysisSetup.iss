@@ -1,5 +1,5 @@
 #define AppName "Gait Video Analyzer"
-#define AppVersion "0.2.0"
+#define AppVersion "0.3.0"
 #define AppExe "GaitAnalysisClinician.exe"
 
 [Setup]

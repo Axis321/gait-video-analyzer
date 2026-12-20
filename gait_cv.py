@@ -18,6 +18,11 @@ import mediapipe as mp
 from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
+GAIT_STAGES = (
+    "Initial contact", "Loading response", "Mid stance", "Terminal stance",
+    "Pre-swing", "Initial swing", "Mid-swing", "Terminal swing",
+)
+
 
 def prepare_mediapipe_windows_runtime() -> None:
     """Work around MediaPipe 0.10.30's missing Windows `free` DLL export."""
@@ -54,6 +59,175 @@ def angle(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]
     return math.degrees(math.acos(cos_value))
 
 
+def detect_contact_events(track: list[dict[str, float] | None]) -> tuple[list[int], list[int], float | None, list[bool | None]]:
+    """Estimate initial-contact and toe-off events from foot height over a floor reference."""
+    floor_samples = [max(f["heel_y"], f["toe_y"]) for f in track if f is not None]
+    if not floor_samples:
+        return [], [], None, [None] * len(track)
+    floor_samples.sort()
+    floor_y = floor_samples[min(len(floor_samples) - 1, int(0.95 * (len(floor_samples) - 1)))]
+    raw: list[bool | None] = [
+        (max(f["heel_y"], f["toe_y"]) >= floor_y - 0.035) if f is not None else None
+        for f in track
+    ]
+    smooth: list[bool | None] = []
+    for i, value in enumerate(raw):
+        if value is None:
+            smooth.append(None)
+            continue
+        sample = [v for v in raw[max(0, i - 2):min(len(raw), i + 3)] if v is not None]
+        smooth.append(sum(bool(v) for v in sample) >= (len(sample) / 2))
+    contacts: list[int] = []
+    toeoffs: list[int] = []
+    previous: bool | None = None
+    for i, state in enumerate(smooth):
+        if state is True and previous is False:
+            contacts.append(i)
+        elif state is False and previous is True:
+            toeoffs.append(i)
+        previous = state
+    return contacts, toeoffs, floor_y, smooth
+
+
+def _nearest_event(events: list[int], start: int, length: int, low: float, high: float, expected: float) -> int | None:
+    lo = start + int(length * low)
+    hi = start + int(length * high)
+    choices = [event for event in events if lo <= event <= hi]
+    target = start + int(length * expected)
+    return min(choices, key=lambda event: abs(event - target)) if choices else None
+
+
+def classify_gait_stages(
+    tracks: dict[str, list[dict[str, float] | None]],
+) -> dict[str, object]:
+    """Estimate the eight gait-cycle stages from detected cycles and kinematic landmarks.
+
+    When an event is not visible, the relevant boundary falls back to the conventional
+    approximate timing for that event. The output records how many such fallbacks were used.
+    """
+    events = {side: detect_contact_events(track) for side, track in tracks.items()}
+    per_side: dict[str, dict[str, object]] = {}
+    aggregate_counts = {stage: 0 for stage in GAIT_STAGES}
+    total_cycles = 0
+    total_fallbacks = 0
+    for side, track in tracks.items():
+        opposite = "right" if side == "left" else "left"
+        contacts, toeoffs, floor_y, contact_states = events[side]
+        opposite_contacts, opposite_toeoffs, _, _ = events[opposite]
+        counts = {stage: 0 for stage in GAIT_STAGES}
+        complete_cycles = 0
+        fallback_count = 0
+        for cycle_index in range(len(contacts) - 1):
+            start, end = contacts[cycle_index], contacts[cycle_index + 1]
+            length = end - start
+            if length < 8:
+                continue
+            ipsi_to = next((event for event in toeoffs if start < event < end), None)
+            # A full cycle must contain an estimated toe-off to avoid inventing a swing phase.
+            if ipsi_to is None:
+                continue
+            def boundary(events_in: list[int], low: float, high: float, expected: float, previous: int) -> int:
+                nonlocal fallback_count
+                detected = _nearest_event(events_in, start, length, low, high, expected)
+                if detected is None:
+                    fallback_count += 1
+                    detected = start + int(length * expected)
+                return min(end - 1, max(previous + 1, detected))
+
+            # Standard phase transitions, using video events where available and
+            # conventional cycle timing only for hidden/unclear boundaries.
+            initial_contact_end = min(end, start + 1)
+            contra_to = boundary(opposite_toeoffs, 0.05, 0.24, 0.10, initial_contact_end)
+
+            heel_off_events: list[int] = []
+            if floor_y is not None:
+                for i in range(start + 1, min(end, len(track))):
+                    f = track[i]
+                    if f is not None and f["toe_y"] >= floor_y - 0.035 and f["heel_y"] < floor_y - 0.05:
+                        heel_off_events.append(i)
+            heel_off = boundary(heel_off_events, 0.22, 0.47, 0.36, contra_to)
+            contra_ic = boundary(opposite_contacts, 0.40, 0.60, 0.50, heel_off)
+            ipsi_to = min(end - 1, max(contra_ic + 1, ipsi_to))
+
+            flexion_candidates = [
+                (i, track[i]["knee_angle"]) for i in range(ipsi_to, end)
+                if track[i] is not None and math.isfinite(track[i]["knee_angle"])
+            ]
+            detected_flexion = min(flexion_candidates, key=lambda item: item[1])[0] if flexion_candidates else None
+            swing_start = ipsi_to
+            flexion_default = start + int(length * 0.73)
+            if detected_flexion is not None and start + int(length * 0.62) <= detected_flexion <= start + int(length * 0.84):
+                flexion_end = detected_flexion
+            else:
+                flexion_end = flexion_default
+                fallback_count += 1
+            flexion_end = min(end - 2, max(swing_start + 1, flexion_end))
+
+            tibia_angles = [
+                (i, math.degrees(math.atan2(abs(track[i]["ankle_x"] - track[i]["knee_x"]),
+                                             max(1e-6, abs(track[i]["ankle_y"] - track[i]["knee_y"])))))
+                for i in range(flexion_end, end) if track[i] is not None
+            ]
+            detected_vertical = min(tibia_angles, key=lambda item: item[1])[0] if tibia_angles else None
+            vertical_default = start + int(length * 0.87)
+            if detected_vertical is not None and start + int(length * 0.78) <= detected_vertical <= start + int(length * 0.96):
+                vertical_end = detected_vertical
+            else:
+                vertical_end = vertical_default
+                fallback_count += 1
+            vertical_end = min(end - 1, max(flexion_end + 1, vertical_end))
+
+            intervals = (
+                (GAIT_STAGES[0], start, initial_contact_end),
+                (GAIT_STAGES[1], initial_contact_end, contra_to),
+                (GAIT_STAGES[2], contra_to, heel_off),
+                (GAIT_STAGES[3], heel_off, contra_ic),
+                (GAIT_STAGES[4], contra_ic, ipsi_to),
+                (GAIT_STAGES[5], ipsi_to, flexion_end),
+                (GAIT_STAGES[6], flexion_end, vertical_end),
+                (GAIT_STAGES[7], vertical_end, end),
+            )
+            if any(a > b for _, a, b in intervals):
+                continue
+            complete_cycles += 1
+            for stage, first, last in intervals:
+                counts[stage] += sum(1 for i in range(first, last) if track[i] is not None)
+
+        classified = sum(counts.values())
+        percentages = {stage: round(100 * counts[stage] / classified, 1) if classified else None for stage in GAIT_STAGES}
+        side_dominant = max(GAIT_STAGES, key=lambda stage: counts[stage]) if classified else None
+        per_side[side] = {
+            "phase_frame_counts": counts,
+            "phase_percentages": percentages,
+            "dominant_stage": side_dominant,
+            "complete_cycles": complete_cycles,
+            "classified_frames": classified,
+            "fallback_boundaries": fallback_count,
+        }
+        for stage in GAIT_STAGES:
+            aggregate_counts[stage] += counts[stage]
+        total_cycles += complete_cycles
+        total_fallbacks += fallback_count
+
+    aggregate_total = sum(aggregate_counts.values())
+    aggregate_percentages = {
+        stage: round(100 * aggregate_counts[stage] / aggregate_total, 1) if aggregate_total else None
+        for stage in GAIT_STAGES
+    }
+    dominant = max(GAIT_STAGES, key=lambda stage: aggregate_counts[stage]) if aggregate_total else None
+    return {
+        "stage_order": list(GAIT_STAGES),
+        "aggregate_frame_counts": aggregate_counts,
+        "aggregate_percentages": aggregate_percentages,
+        "dominant_stage": dominant,
+        "complete_cycles": total_cycles,
+        "classified_frames": aggregate_total,
+        "fallback_boundaries": total_fallbacks,
+        "sides": per_side,
+        "method": "Contact from low heel/toe height; heel-off, opposite-limb events, knee flexion and tibia alignment where visible; conventional timing fallback when an event is unavailable.",
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", help="Input video path, or camera index such as 0")
@@ -76,9 +250,9 @@ def main() -> None:
     model_path = Path(args.model)
     if not model_path.is_file():
         raise SystemExit(f"Pose model not found: {model_path}. Run Start Gait Analyzer.bat to download it, or use --model.")
-    # MediaPipe Tasks uses 33 landmarks: hips 23/24, knees 25/26, ankles 27/28.
-    indices = {"left": (23, 25, 27), "right": (24, 26, 28)}
-    connections = ((23, 25), (25, 27), (24, 26), (26, 28), (23, 24))
+    # MediaPipe Tasks indices: hip, knee, ankle, heel, foot index.
+    indices = {"left": (23, 25, 27, 29, 31), "right": (24, 26, 28, 30, 32)}
+    connections = ((23, 25), (25, 27), (27, 29), (29, 31), (24, 26), (26, 28), (28, 30), (30, 32), (23, 24))
     options = vision.PoseLandmarkerOptions(
         base_options=mp_python.BaseOptions(model_asset_path=str(model_path.resolve())),
         running_mode=vision.RunningMode.VIDEO,
@@ -89,12 +263,12 @@ def main() -> None:
     )
     fields = ["frame", "time_s"]
     for side in ("left", "right"):
-        fields += [f"{side}_{joint}_{axis}" for joint in ("hip", "knee", "ankle") for axis in ("x", "y", "visibility")]
+        fields += [f"{side}_{joint}_{axis}" for joint in ("hip", "knee", "ankle", "heel", "toe") for axis in ("x", "y", "visibility")]
         fields += [f"{side}_knee_angle_deg", f"{side}_hip_angle_deg"]
 
     angle_values: dict[str, list[float]] = {"left_knee_angle_deg": [], "right_knee_angle_deg": [],
                                            "left_hip_angle_deg": [], "right_hip_angle_deg": []}
-    ankle_tracks: dict[str, list[float | None]] = {"left": [], "right": []}
+    gait_tracks: dict[str, list[dict[str, float] | None]] = {"left": [], "right": []}
     detected_frames = 0
     frame_i = 0
     prepare_mediapipe_windows_runtime()
@@ -120,13 +294,17 @@ def main() -> None:
                     cv2.line(frame, a, b, (70, 220, 120), 3, cv2.LINE_AA)
                 for side, ids in indices.items():
                     coords = []
-                    for joint, idx in zip(("hip", "knee", "ankle"), ids):
+                    point_values: dict[str, float] = {}
+                    for joint, idx in zip(("hip", "knee", "ankle", "heel", "toe"), ids):
                         p = pts[idx]
                         coords.append((p.x, p.y))
+                        visibility = p.visibility if p.visibility is not None else 0.0
                         row.update({f"{side}_{joint}_x": p.x, f"{side}_{joint}_y": p.y,
-                                    f"{side}_{joint}_visibility": p.visibility if p.visibility is not None else 0.0})
+                                    f"{side}_{joint}_visibility": visibility})
+                        point_values[f"{joint}_x"] = p.x
+                        point_values[f"{joint}_y"] = p.y
+                        point_values[f"{joint}_visibility"] = visibility
                         cv2.circle(frame, (int(p.x * width), int(p.y * height)), 5, (30, 90, 240), -1, cv2.LINE_AA)
-                    ankle_tracks[side].append(coords[2][1])
                     row[f"{side}_knee_angle_deg"] = angle(coords[0], coords[1], coords[2])
                     # Hip angle relative to a vertical trunk reference through the hip.
                     knee = coords[1]
@@ -135,9 +313,13 @@ def main() -> None:
                         value = float(row[metric])
                         if math.isfinite(value):
                             angle_values[metric].append(value)
+                    point_values["knee_angle"] = float(row[f"{side}_knee_angle_deg"])
+                    gait_tracks[side].append(
+                        point_values if min(point_values["heel_visibility"], point_values["toe_visibility"], point_values["knee_visibility"]) >= 0.5 else None
+                    )
             if not result.pose_landmarks:
-                ankle_tracks["left"].append(None)
-                ankle_tracks["right"].append(None)
+                gait_tracks["left"].append(None)
+                gait_tracks["right"].append(None)
             writer.writerow(row)
             video_out.write(frame)
             if not args.no_display:
@@ -149,55 +331,46 @@ def main() -> None:
     video_out.release()
     cv2.destroyAllWindows()
     duration_s = frame_i / fps
-    phase_occupancy: dict[str, dict[str, float | int]] = {}
-    totals = {"stance": 0, "swing": 0}
-    for side, track in ankle_tracks.items():
-        valid = sorted(v for v in track if v is not None)
-        if not valid:
-            continue
-        # Estimate a floor reference from the lowest 5% of observed ankle points.
-        floor_y = valid[min(len(valid) - 1, int(0.95 * (len(valid) - 1)))]
-        stance = sum(1 for y in track if y is not None and y >= floor_y - 0.045)
-        swing = sum(1 for y in track if y is not None) - stance
-        count = stance + swing
-        phase_occupancy[side] = {
-            "stance_frames": stance,
-            "swing_frames": swing,
-            "stance_percent": round(100 * stance / count, 1) if count else 0,
-            "swing_percent": round(100 * swing / count, 1) if count else 0,
-            "valid_frames": count,
-            "floor_reference_y_normalized": round(floor_y, 4),
-        }
-        totals["stance"] += stance
-        totals["swing"] += swing
-    dominant_phase = max(totals, key=totals.get) if sum(totals.values()) else None
-    phase_chart_path = out / f"{stem}_phase_occupancy.svg"
+    gait_stage_analysis = classify_gait_stages(gait_tracks)
+    stage_chart_path = out / f"{stem}_gait_stages.svg"
+    dominant_stage = gait_stage_analysis["dominant_stage"]
     chart_lines = [
-        '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="235" viewBox="0 0 720 235">',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="410" viewBox="0 0 900 410">',
         '<rect width="100%" height="100%" fill="#ffffff"/>',
-        '<text x="24" y="32" font-family="Arial,sans-serif" font-size="19" font-weight="700" fill="#183b56">Estimated gait phase occupancy</text>',
-        f'<text x="24" y="55" font-family="Arial,sans-serif" font-size="13" fill="#526579">Most frequent estimate: {dominant_phase.title() if dominant_phase else "unavailable"}</text>',
+        '<text x="24" y="34" font-family="Arial,sans-serif" font-size="21" font-weight="700" fill="#183b56">Estimated gait-stage distribution</text>',
     ]
-    for row_index, side in enumerate(("left", "right")):
-        y = 88 + row_index * 54
-        item = phase_occupancy.get(side)
-        if item:
-            stance_pct = float(item["stance_percent"])
-            swing_pct = float(item["swing_percent"])
+    if gait_stage_analysis["classified_frames"]:
+        chart_lines.append(f'<text x="24" y="59" font-family="Arial,sans-serif" font-size="14" fill="#526579">Most observed: {dominant_stage}  |  {gait_stage_analysis["complete_cycles"]} complete cycles classified</text>')
+        for i, stage in enumerate(GAIT_STAGES):
+            y = 88 + i * 32
+            percent = float(gait_stage_analysis["aggregate_percentages"][stage])
+            color = "#e28a22" if stage == dominant_stage else "#4389c4"
+            weight = 700 if stage == dominant_stage else 400
             chart_lines += [
-                f'<text x="24" y="{y + 19}" font-family="Arial,sans-serif" font-size="14" font-weight="700" fill="#34495e">{side.title()}</text>',
-                f'<rect x="112" y="{y}" width="{4.96 * stance_pct:.1f}" height="28" rx="4" fill="#3182ce"/>',
-                f'<rect x="{112 + 4.96 * stance_pct:.1f}" y="{y}" width="{4.96 * swing_pct:.1f}" height="28" rx="4" fill="#ed9b40"/>',
-                f'<text x="120" y="{y + 19}" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="white">Stance {stance_pct:.1f}%</text>',
-                f'<text x="{600}" y="{y + 19}" text-anchor="end" font-family="Arial,sans-serif" font-size="12" font-weight="700" fill="white">Swing {swing_pct:.1f}%</text>',
+                f'<text x="24" y="{y + 17}" font-family="Arial,sans-serif" font-size="14" font-weight="{weight}" fill="#34495e">{stage}</text>',
+                f'<rect x="190" y="{y}" width="560" height="22" rx="4" fill="#edf1f5"/>',
+                f'<rect x="190" y="{y}" width="{5.6 * percent:.1f}" height="22" rx="4" fill="{color}"/>',
+                f'<text x="770" y="{y + 17}" font-family="Arial,sans-serif" font-size="14" font-weight="{weight}" fill="#34495e">{percent:.1f}%</text>',
             ]
-        else:
-            chart_lines.append(f'<text x="24" y="{y + 19}" font-family="Arial,sans-serif" font-size="14" fill="#66788a">{side.title()}: unavailable</text>')
+        footer = "Percent of classified frames across both limbs. Some hidden events use conventional timing estimates; verify against video."
+    else:
+        chart_lines += [
+            '<text x="24" y="105" font-family="Arial,sans-serif" font-size="16" fill="#526579">No complete gait cycles were detected.</text>',
+            '<text x="24" y="134" font-family="Arial,sans-serif" font-size="13" fill="#526579">Use a stable side view with both feet visible for several consecutive strides.</text>',
+        ]
+        for i, stage in enumerate(GAIT_STAGES):
+            y = 164 + i * 25
+            chart_lines += [
+                f'<text x="24" y="{y + 14}" font-family="Arial,sans-serif" font-size="12" fill="#66788a">{stage}</text>',
+                f'<rect x="190" y="{y}" width="560" height="16" rx="4" fill="#edf1f5"/>',
+                f'<text x="770" y="{y + 13}" font-family="Arial,sans-serif" font-size="12" fill="#66788a">n/a</text>',
+            ]
+        footer = "No stage percentages were generated because a complete cycle could not be supported by the video."
     chart_lines += [
-        '<text x="24" y="214" font-family="Arial,sans-serif" font-size="11" fill="#66788a">Approximate ankle-height estimate. Verify against source video; not a clinical gait-event measurement.</text>',
+        f'<text x="24" y="385" font-family="Arial,sans-serif" font-size="11" fill="#66788a">{footer}</text>',
         '</svg>',
     ]
-    phase_chart_path.write_text("\n".join(chart_lines), encoding="utf-8")
+    stage_chart_path.write_text("\n".join(chart_lines), encoding="utf-8")
     summary = {
         "input_video": str(args.video),
         "duration_seconds": round(duration_s, 3),
@@ -209,13 +382,12 @@ def main() -> None:
             key: {"mean": round(sum(vals) / len(vals), 1), "min": round(min(vals), 1), "max": round(max(vals), 1), "valid_frames": len(vals)}
             for key, vals in angle_values.items() if vals
         },
-        "estimated_gait_phase_occupancy": phase_occupancy,
-        "most_frequent_estimated_phase": dominant_phase,
-        "phase_chart_svg": str(phase_chart_path),
+        "gait_stage_analysis": gait_stage_analysis,
+        "stage_chart_svg": str(stage_chart_path),
         "notes": [
             "Angles are 2D image-plane estimates and depend on camera view, visibility, and landmark quality.",
-            "Stance/swing occupancy is a rough ankle-height heuristic, not validated foot-contact or clinical gait-event detection; verify against the video.",
-            "This output is for research/education and is not a clinical assessment.",
+            "The eight gait-stage labels are video-derived estimates with conventional timing fallbacks for hidden events; they are not validated clinical measurements.",
+            "Verify stage boundaries against the video and clinical measurements before using this output in care.",
         ],
     }
     summary_path = out / f"{stem}_summary.json"
@@ -223,9 +395,16 @@ def main() -> None:
     print(f"\nVideo summary: {duration_s:.1f} s, {frame_i} frames, pose found in {summary['pose_detection_percent']:.1f}% of frames")
     for key, stats in summary["joint_angle_summary_degrees"].items():
         print(f"  {key}: mean {stats['mean']:.1f}°, range {stats['min']:.1f}–{stats['max']:.1f}°")
+    if gait_stage_analysis["classified_frames"]:
+        print(f"Most observed gait stage: {dominant_stage}")
+        for stage, percent in gait_stage_analysis["aggregate_percentages"].items():
+            print(f"  {stage}: {percent:.1f}%")
+    else:
+        print("Gait-stage percentages unavailable: no complete gait cycles detected.")
     print(f"\nSaved annotated video: {out / f'{stem}_annotated.mp4'}")
     print(f"Saved frame data:      {out / f'{stem}_frames.csv'}")
     print(f"Saved summary:         {summary_path}")
+    print(f"Saved gait-stage graph:{stage_chart_path}")
 
 
 if __name__ == "__main__":

@@ -75,8 +75,8 @@ class GaitApp(tk.Tk):
         self.result = tk.Text(main, height=10, wrap="word", bg="#ffffff", fg="#263746", relief="solid", borderwidth=1,
                               font=("Consolas", 10), padx=12, pady=10, state="disabled")
         self.result.pack(fill="both", expand=True)
-        ttk.Label(main, text="ESTIMATED GAIT PHASE OCCUPANCY", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(12, 5))
-        self.phase_chart = tk.Canvas(main, height=115, bg="white", highlightthickness=1, highlightbackground="#d4dde7")
+        ttk.Label(main, text="ESTIMATED GAIT STAGE PERCENTAGES", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(12, 5))
+        self.phase_chart = tk.Canvas(main, height=315, bg="white", highlightthickness=1, highlightbackground="#d4dde7")
         self.phase_chart.pack(fill="x")
         self.phase_chart.bind("<Configure>", lambda _event: self._redraw_phase_chart())
         self.phase_summary: dict = {}
@@ -144,12 +144,20 @@ class GaitApp(tk.Tk):
                 for key, stats in summary["joint_angle_summary_degrees"].items():
                     nice = key.replace("_angle_deg", "").replace("_", " ").title()
                     lines.append(f"{nice:<18} mean {stats['mean']:>6.1f}°    range {stats['min']:.1f}–{stats['max']:.1f}°")
+                stage_analysis = summary.get("gait_stage_analysis", {})
+                if stage_analysis.get("classified_frames"):
+                    top_stage = stage_analysis["dominant_stage"]
+                    top_pct = stage_analysis["aggregate_percentages"][top_stage]
+                    lines += ["", f"Most observed stage: {top_stage} ({top_pct:.1f}% of classified frames)",
+                              f"Complete gait cycles: {stage_analysis['complete_cycles']} · fallback boundaries: {stage_analysis['fallback_boundaries']}"]
+                else:
+                    lines += ["", "Gait-stage percentages unavailable: no complete gait cycles detected."]
                 lines += ["", "Files saved:", f"  {Path(payload['summary']).parent / (Path(payload['summary']).stem.replace('_summary', '_annotated') + '.mp4')}",
                           f"  {Path(payload['summary']).parent / (Path(payload['summary']).stem.replace('_summary', '_frames') + '.csv')}",
-                          f"  {summary.get('phase_chart_svg', '')}",
+                          f"  {summary.get('stage_chart_svg', '')}",
                           f"  {payload['summary']}"]
                 self._set_result("\n".join(lines))
-                self.phase_summary = summary.get("estimated_gait_phase_occupancy", {})
+                self.phase_summary = summary.get("gait_stage_analysis", {})
                 self._redraw_phase_chart()
                 self.status.configure(text="Complete")
                 self.open_button.configure(state="normal")
@@ -167,34 +175,33 @@ class GaitApp(tk.Tk):
         canvas = self.phase_chart
         canvas.delete("all")
         width = max(400, canvas.winfo_width())
-        if not self.phase_summary:
-            canvas.create_text(18, 30, anchor="w", text="Run an analysis to see estimated stance and swing occupancy.", fill="#66788a", font=("Segoe UI", 10))
-            canvas.create_text(18, 62, anchor="w", text="Estimates use ankle height and should be checked against the source video.", fill="#66788a", font=("Segoe UI", 9))
+        if not self.phase_summary or not self.phase_summary.get("classified_frames"):
+            canvas.create_text(18, 34, anchor="w", text="No complete gait cycles were detected.", fill="#183b56", font=("Segoe UI", 11, "bold"))
+            canvas.create_text(18, 64, anchor="w", text="Use a stable side view with both feet visible for several consecutive strides.", fill="#66788a", font=("Segoe UI", 9))
+            left, right = 142, max(242, width - 52)
+            for i, stage in enumerate(self.phase_summary.get("stage_order", [])):
+                y = 91 + i * 24
+                canvas.create_text(18, y + 7, anchor="w", text=stage, fill="#66788a", font=("Segoe UI", 8))
+                canvas.create_rectangle(left, y, right, y + 14, fill="#edf1f5", outline="")
+                canvas.create_text(right + 8, y + 7, anchor="w", text="n/a", fill="#66788a", font=("Segoe UI", 8))
             return
-        stance_total = sum(self.phase_summary[s].get("stance_frames", 0) for s in self.phase_summary)
-        swing_total = sum(self.phase_summary[s].get("swing_frames", 0) for s in self.phase_summary)
-        top = "stance" if stance_total >= swing_total else "swing"
-        canvas.create_text(18, 17, anchor="w", text=f"Most frequent estimate: {top.title()}  ·  {max(stance_total, swing_total)} tracked frames", fill="#183b56", font=("Segoe UI", 10, "bold"))
-        left, right = 112, width - 24
+        top = self.phase_summary.get("dominant_stage") or "Unavailable"
+        canvas.create_text(18, 20, anchor="w", text=f"Most observed: {top}  ·  {self.phase_summary.get('complete_cycles', 0)} complete cycles", fill="#183b56", font=("Segoe UI", 11, "bold"))
+        percentages = self.phase_summary.get("aggregate_percentages", {})
+        left, right = 142, width - 52
         bar_width = max(100, right - left)
-        for i, side in enumerate(("left", "right")):
-            item = self.phase_summary.get(side)
-            if not item:
-                continue
-            y = 43 + i * 34
-            stance = float(item.get("stance_percent", 0))
-            swing = float(item.get("swing_percent", 0))
-            stance_w = bar_width * stance / 100
-            canvas.create_text(18, y + 9, anchor="w", text=side.title(), fill="#34495e", font=("Segoe UI", 9, "bold"))
-            canvas.create_rectangle(left, y, left + stance_w, y + 18, fill="#3182ce", outline="")
-            canvas.create_rectangle(left + stance_w, y, left + bar_width, y + 18, fill="#ed9b40", outline="")
-            canvas.create_text(left + 6, y + 9, anchor="w", text=f"Stance {stance:.1f}%", fill="white", font=("Segoe UI", 8, "bold"))
-            if swing > 12:
-                canvas.create_text(right - 6, y + 9, anchor="e", text=f"Swing {swing:.1f}%", fill="white", font=("Segoe UI", 8, "bold"))
-        canvas.create_rectangle(18, 94, 28, 104, fill="#3182ce", outline="")
-        canvas.create_text(34, 99, anchor="w", text="stance estimate", fill="#526579", font=("Segoe UI", 8))
-        canvas.create_rectangle(130, 94, 140, 104, fill="#ed9b40", outline="")
-        canvas.create_text(146, 99, anchor="w", text="swing estimate", fill="#526579", font=("Segoe UI", 8))
+        for i, stage in enumerate(self.phase_summary.get("stage_order", [])):
+            percent = float(percentages.get(stage, 0))
+            y = 42 + i * 30
+            dominant = stage == top
+            color = "#e28a22" if dominant else "#4389c4"
+            font = ("Segoe UI", 9, "bold" if dominant else "normal")
+            canvas.create_text(18, y + 9, anchor="w", text=stage, fill="#34495e", font=font)
+            canvas.create_rectangle(left, y, left + bar_width, y + 18, fill="#edf1f5", outline="")
+            canvas.create_rectangle(left, y, left + bar_width * percent / 100, y + 18, fill=color, outline="")
+            canvas.create_text(right + 8, y + 9, anchor="w", text=f"{percent:.1f}%", fill="#34495e", font=font)
+        fallback_count = self.phase_summary.get("fallback_boundaries", 0)
+        canvas.create_text(18, 294, anchor="w", text=f"Combined left/right classified frames · timing fallbacks used: {fallback_count}", fill="#66788a", font=("Segoe UI", 8))
 
     def _open_output(self) -> None:
         path = Path(self.output.get())

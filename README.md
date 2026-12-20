@@ -4,7 +4,7 @@ This project uses OpenCV to read and annotate video and the MediaPipe Tasks Pose
 
 For Windows with MediaPipe 0.10.30, the app applies a runtime compatibility fix for the package's missing `free` export before starting pose detection.
 
-The output is an educational/research feature pipeline. The gait phase chart reports a rough stance/swing occupancy estimate from ankle height. It does not detect foot contact or the eight clinical subphases, and it has not been validated for clinical decisions. Review the source video and validate the method before clinical use. A classifier trained from a small or non-representative set is not a validated clinical tool.
+The output is an educational/research feature pipeline. The gait-stage graph estimates initial contact, loading response, mid stance, terminal stance, pre-swing, initial swing, mid-swing, and terminal swing. It estimates contact and toe-off from heel/toe height, uses visible kinematic events when possible, and falls back to conventional cycle timing for hidden events. The most frequent stage is highlighted and each stage gets a percentage of classified frames. These estimates have not been validated for clinical decisions; review the source video and compare with clinical measurements before use in care. A classifier trained from a small or non-representative set is not a validated clinical tool.
 
 ## Supported computers
 
@@ -27,7 +27,7 @@ On Windows, double-click `Start Gait Analyzer.bat` instead. On first launch it c
 
 On a Windows computer with 64-bit Python 3.15 installed, double-click `Build Gait Analyzer EXE.bat`. It installs PyInstaller into `.venv`, downloads the model if needed, and packages the UI, analysis code, dependencies, and model into `dist\GaitAnalysisClinician.exe`. The EXE does not need Python installed on the computer where it runs. Build on Windows to create a Windows EXE; PyInstaller is not a cross-compiler. The EXE writes results under an `output` folder next to the EXE by default. If Inno Setup is installed, the same script also builds `dist\installer\GaitVideoAnalyzerSetup-x64.exe` with shortcuts.
 
-The prebuilt Windows x64 EXE is available on the [v0.2.0 release page](https://github.com/user2453/gait-video-analyzer/releases/tag/v0.2.0).
+The prebuilt Windows x64 EXE is available on the [v0.3.0 release page](https://github.com/user2453/gait-video-analyzer/releases/tag/v0.3.0).
 
 In the app, choose a video, choose an output folder if desired, and click **Analyze video**. Results and saved file paths appear in the result panel. Use **Open output folder** to view the generated files.
 
@@ -39,7 +39,7 @@ Put a side-view walking clip in `data` (or supply any path):
 python gait_cv.py data\walk_001.mp4 --out output\features
 ```
 
-The command writes an annotated MP4, frame-by-frame CSV, JSON summary, and SVG stance/swing occupancy chart. The chart's stance/swing classes use a simple ankle-height heuristic; they are not validated foot-contact events. It also prints the key summary in the terminal. Press `q` to stop preview. To process without a window:
+The command writes an annotated MP4, frame-by-frame CSV, JSON summary, and SVG graph with all eight estimated gait stages. The graph marks the most frequent stage and reports the percentage of classified frames in each stage. No percentages are produced when the video does not contain a complete detected gait cycle. Press `q` to stop preview. To process without a window:
 
 ```powershell
 python gait_cv.py data\walk_001.mp4 --out output\features --no-display

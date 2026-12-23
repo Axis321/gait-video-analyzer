@@ -78,7 +78,34 @@ class MetricsTest(unittest.TestCase):
             self.assertIn("Previous analysis loaded",html)
             self.assertNotIn("{{DATA}}",html)
             payload=html.split('<script type="application/json" id="data">')[1].split("</script>")[0]
-            self.assertEqual(len(json.loads(payload)["world"]),76)
+            parsed = json.loads(payload)
+            self.assertEqual(len(parsed["world"]),76)
+            for i in range(7):
+                self.assertIn(f'data-step="{i}"', html)
+                self.assertIn(f'data-pane="{i}"', html)
+                self.assertIn(f'data-detail="{i}"', html)
+            self.assertIn("Not supplied", html)
+            self.assertIn("automatic", html.lower())
+            self.assertIn("Phase now:", html)
+            self.assertEqual(parsed["stageOrder"], list(PHASES))
+
+    def test_workflow_report_with_source(self):
+        t,s=fixture()
+        r=analyze(t,s,30,1000,1000,100,1)
+        with tempfile.TemporaryDirectory() as folder:
+            video=Path(folder)/"walk with spaces.mp4"
+            report=Path(folder)/"report.html"
+            stage={"aggregate_percentages":{"Mid stance":33.0},"dominant_stage":"Mid stance"}
+            export_report(report,r,30,[None]*76,image_frames=[None]*76,
+                          image_size=[640,480],source_video=video,stage_analysis=stage)
+            html=report.read_text()
+            payload=html.split('<script type="application/json" id="data">')[1].split("</script>")[0]
+            parsed=json.loads(payload)
+            self.assertEqual(parsed["imageSize"],[640,480])
+            self.assertEqual(parsed["dominantStage"],"Mid stance")
+            self.assertEqual(parsed["sourceVideo"],"walk with spaces.mp4")
+            self.assertIn("walk%20with%20spaces.mp4",html)
+            self.assertNotIn("{{VIDEO_URL}}",html)
 
 if __name__ == "__main__":
     unittest.main()

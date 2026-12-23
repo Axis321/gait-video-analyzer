@@ -128,3 +128,17 @@ motion capture and force measurements with professional supervision.
 No patient videos, sensor files or reports should be committed to the public repo.
 
 Technical reference: [MediaPipe Pose Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker).
+
+### Seven-step analysis viewer
+
+The desktop window now uses the dark analysis theme and automatically opens
+the local report after a successful run. The report follows the project mockup:
+Videos arrive → Sync → Find joints → Build 3D → Joint angles → Foot events →
+Report. Navigate with the tabs or Back / Next step, use Play all for the
+guided tour, and play or scrub the recording independently. Drag the 3D
+skeleton or use its rotation slider. The report includes source-video and
+annotated-video links, with a local preview file chooser if the browser cannot
+open the original. Only the single supplied camera is shown; other slots
+are explicitly empty. Sensor alignment is manual; true multicamera
+reconstruction, automatic sync, LiDAR and regional pressure remain pending.
+The report is generated from actual analysis output, not simulated curves.

@@ -291,6 +291,7 @@ def main() -> None:
                                            "left_hip_angle_deg": [], "right_hip_angle_deg": []}
     gait_tracks: dict[str, list[dict[str, float] | None]] = {"left": [], "right": []}
     world_frames = []
+    image_frames = []
     detected_frames = 0
     frame_i = 0
     prepare_mediapipe_windows_runtime()
@@ -311,6 +312,12 @@ def main() -> None:
                 if (p.visibility or 0) >= .5 and all(math.isfinite(v) for v in (p.x, p.y, p.z)) else None
                 for p in world
             ] if world else None)
+            image_pose = result.pose_landmarks[0] if result.pose_landmarks else []
+            image_frames.append([
+                [round(p.x, 5), round(p.y, 5)]
+                if (p.visibility or 0) >= .5 and all(math.isfinite(v) for v in (p.x, p.y)) else None
+                for p in image_pose
+            ] if image_pose else None)
             row: dict[str, float | int] = {"frame": frame_i, "time_s": frame_i / fps}
             if result.pose_landmarks:
                 detected_frames += 1
@@ -410,7 +417,10 @@ def main() -> None:
     report_path = out / f"{stem}_report.html"
     world_path = out / f"{stem}_estimated_3d.json"
     world_path.write_text(json.dumps({"fps": fps, "method": "MediaPipe model-inferred hip-centred landmarks", "frames": world_frames}, allow_nan=False), encoding="utf-8")
-    export_report(report_path, extended, fps, world_frames, previous, force)
+    export_report(report_path, extended, fps, world_frames, previous, force,
+                  image_frames=image_frames, image_size=[width, height],
+                  source_video=None if args.video.isdigit() else args.video,
+                  stage_analysis=gait_stage_analysis, annotated_video=out / f"{stem}_annotated.mp4")
     extended_csv = out / f"{stem}_bilateral_angles.csv"
     with extended_csv.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)

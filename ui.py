@@ -24,7 +24,7 @@ class GaitApp(tk.Tk):
         self.title("Gait Video Analyzer")
         self.geometry("900x820")
         self.minsize(680, 600)
-        self.configure(bg="#f3f6fa")
+        self.configure(bg="#111e23")
         self.video = tk.StringVar()
         self.output = tk.StringVar(value=str(APP_DIR / "output"))
         self.scale = tk.StringVar()
@@ -41,17 +41,29 @@ class GaitApp(tk.Tk):
     def _build(self) -> None:
         style = ttk.Style(self)
         style.theme_use("clam")
-        style.configure("TFrame", background="#f3f6fa")
-        style.configure("TLabel", background="#f3f6fa", foreground="#1f2937", font=("Segoe UI", 10))
-        style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"), foreground="#102a43")
-        style.configure("Sub.TLabel", foreground="#526579")
+        style.configure("TFrame", background="#111e23")
+        style.configure("TLabel", background="#111e23", foreground="#e4eff0", font=("Segoe UI", 10))
+        style.configure("Title.TLabel", font=("Segoe UI", 22, "bold"), foreground="#e4eff0")
+        style.configure("Sub.TLabel", foreground="#9db6bd")
         style.configure("TButton", font=("Segoe UI", 10), padding=(12, 8))
-        style.configure("Run.TButton", background="#1769aa", foreground="white", font=("Segoe UI", 10, "bold"))
-        style.map("Run.TButton", background=[("active", "#0e548c"), ("disabled", "#9bb5ca")])
+        style.configure("Run.TButton", background="#4bced0", foreground="#111e23", font=("Segoe UI", 10, "bold"))
+        style.map("Run.TButton", background=[("active", "#7ce5e4"), ("disabled", "#30474f")])
+
+        style.configure("TButton", background="#172a30", foreground="#e4eff0", bordercolor="#33494f", lightcolor="#33494f", darkcolor="#33494f")
+        style.map("TButton", background=[("active", "#30474f")], foreground=[("disabled", "#78969e")])
+        style.configure("TEntry", fieldbackground="#172a30", foreground="#e4eff0", insertcolor="#e4eff0", bordercolor="#33494f")
+        style.configure("TCombobox", fieldbackground="#172a30", foreground="#e4eff0", background="#30474f", arrowcolor="#e4eff0")
+        style.map("TCombobox", fieldbackground=[("readonly", "#172a30")], foreground=[("readonly", "#e4eff0")])
+        self.option_add("*TCombobox*Listbox.background", "#172a30")
+        self.option_add("*TCombobox*Listbox.foreground", "#e4eff0")
+        style.configure("TLabelframe", background="#111e23", bordercolor="#33494f")
+        style.configure("TLabelframe.Label", background="#111e23", foreground="#e4eff0")
+        style.configure("TProgressbar", troughcolor="#172a30", background="#4bced0")
+        style.configure("Vertical.TScrollbar", troughcolor="#111e23", background="#30474f", arrowcolor="#e4eff0")
 
         viewport = ttk.Frame(self)
         viewport.pack(fill="both", expand=True)
-        self.scroll_canvas = tk.Canvas(viewport, bg="#f3f6fa", highlightthickness=0)
+        self.scroll_canvas = tk.Canvas(viewport, bg="#111e23", highlightthickness=0)
         scrollbar = ttk.Scrollbar(viewport, orient="vertical", command=self.scroll_canvas.yview)
         self.scroll_canvas.configure(yscrollcommand=scrollbar.set)
         self.scroll_canvas.pack(side="left", fill="both", expand=True)
@@ -62,7 +74,7 @@ class GaitApp(tk.Tk):
         self.scroll_canvas.bind("<Configure>", lambda event: self.scroll_canvas.itemconfigure(self._main_window, width=event.width))
         self.bind_all("<MouseWheel>", lambda event: self.scroll_canvas.yview_scroll(-int(event.delta / 120), "units"))
         ttk.Label(main, text="Gait Video Analyzer", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(main, text="Select a walking video to create an annotated video and measurement summary.", style="Sub.TLabel").pack(anchor="w", pady=(4, 22))
+        ttk.Label(main, text="Upload a walking video. The seven-step analysis opens when processing finishes.", style="Sub.TLabel").pack(anchor="w", pady=(4, 22))
 
         card = ttk.Frame(main, padding=18, relief="solid")
         card.pack(fill="x")
@@ -114,11 +126,11 @@ class GaitApp(tk.Tk):
         self.status.pack(side="right")
 
         ttk.Label(main, text="RESULT", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 6))
-        self.result = tk.Text(main, height=16, wrap="word", bg="#ffffff", fg="#263746", relief="solid", borderwidth=1,
-                              font=("Consolas", 10), padx=12, pady=10, state="disabled")
+        self.result = tk.Text(main, height=16, wrap="word", bg="#172a30", fg="#e4eff0", relief="solid", borderwidth=1,
+                              font=("Consolas", 10), insertbackground="#e4eff0", padx=12, pady=10, state="disabled")
         self.result.pack(fill="both", expand=True)
         ttk.Label(main, text="ESTIMATED GAIT STAGE PERCENTAGES", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(12, 5))
-        self.phase_chart = tk.Canvas(main, height=315, bg="white", highlightthickness=1, highlightbackground="#d4dde7")
+        self.phase_chart = tk.Canvas(main, height=315, bg="#172a30", highlightthickness=1, highlightbackground="#33494f")
         self.phase_chart.pack(fill="x")
         self.phase_chart.bind("<Configure>", lambda _event: self._redraw_phase_chart())
         self.phase_summary: dict = {}
@@ -250,6 +262,7 @@ class GaitApp(tk.Tk):
                 self._redraw_phase_chart()
                 self.status.configure(text="Complete")
                 self.open_button.configure(state="normal")
+                self._open_report()
         except queue.Empty:
             pass
         self.after(100, self._poll)
@@ -265,17 +278,17 @@ class GaitApp(tk.Tk):
         canvas.delete("all")
         width = max(400, canvas.winfo_width())
         if not self.phase_summary or not self.phase_summary.get("classified_frames"):
-            canvas.create_text(18, 34, anchor="w", text="No complete gait cycles were detected.", fill="#183b56", font=("Segoe UI", 11, "bold"))
-            canvas.create_text(18, 64, anchor="w", text="Use a stable side view with both feet visible for several consecutive strides.", fill="#66788a", font=("Segoe UI", 9))
+            canvas.create_text(18, 34, anchor="w", text="No complete gait cycles were detected.", fill="#e4eff0", font=("Segoe UI", 11, "bold"))
+            canvas.create_text(18, 64, anchor="w", text="Use a stable side view with both feet visible for several consecutive strides.", fill="#9db6bd", font=("Segoe UI", 9))
             left, right = 142, max(242, width - 52)
             for i, stage in enumerate(self.phase_summary.get("stage_order", [])):
                 y = 91 + i * 24
-                canvas.create_text(18, y + 7, anchor="w", text=stage, fill="#66788a", font=("Segoe UI", 8))
-                canvas.create_rectangle(left, y, right, y + 14, fill="#edf1f5", outline="")
-                canvas.create_text(right + 8, y + 7, anchor="w", text="n/a", fill="#66788a", font=("Segoe UI", 8))
+                canvas.create_text(18, y + 7, anchor="w", text=stage, fill="#9db6bd", font=("Segoe UI", 8))
+                canvas.create_rectangle(left, y, right, y + 14, fill="#30474f", outline="")
+                canvas.create_text(right + 8, y + 7, anchor="w", text="n/a", fill="#9db6bd", font=("Segoe UI", 8))
             return
         top = self.phase_summary.get("dominant_stage") or "Unavailable"
-        canvas.create_text(18, 20, anchor="w", text=f"Most observed: {top}  ·  {self.phase_summary.get('complete_cycles', 0)} complete cycles", fill="#183b56", font=("Segoe UI", 11, "bold"))
+        canvas.create_text(18, 20, anchor="w", text=f"Most observed: {top}  ·  {self.phase_summary.get('complete_cycles', 0)} complete cycles", fill="#e4eff0", font=("Segoe UI", 11, "bold"))
         percentages = self.phase_summary.get("aggregate_percentages", {})
         left, right = 142, width - 52
         bar_width = max(100, right - left)
@@ -283,14 +296,14 @@ class GaitApp(tk.Tk):
             percent = float(percentages.get(stage, 0))
             y = 42 + i * 30
             dominant = stage == top
-            color = "#e28a22" if dominant else "#4389c4"
+            color = "#fb9055" if dominant else "#4bced0"
             font = ("Segoe UI", 9, "bold" if dominant else "normal")
-            canvas.create_text(18, y + 9, anchor="w", text=stage, fill="#34495e", font=font)
-            canvas.create_rectangle(left, y, left + bar_width, y + 18, fill="#edf1f5", outline="")
+            canvas.create_text(18, y + 9, anchor="w", text=stage, fill="#c0d3d7", font=font)
+            canvas.create_rectangle(left, y, left + bar_width, y + 18, fill="#30474f", outline="")
             canvas.create_rectangle(left, y, left + bar_width * percent / 100, y + 18, fill=color, outline="")
-            canvas.create_text(right + 8, y + 9, anchor="w", text=f"{percent:.1f}%", fill="#34495e", font=font)
+            canvas.create_text(right + 8, y + 9, anchor="w", text=f"{percent:.1f}%", fill="#c0d3d7", font=font)
         fallback_count = self.phase_summary.get("fallback_boundaries", 0)
-        canvas.create_text(18, 294, anchor="w", text=f"Combined left/right classified frames · timing fallbacks used: {fallback_count}", fill="#66788a", font=("Segoe UI", 8))
+        canvas.create_text(18, 294, anchor="w", text=f"Combined left/right classified frames · timing fallbacks used: {fallback_count}", fill="#9db6bd", font=("Segoe UI", 8))
 
     def _open_output(self) -> None:
         path = Path(self.output.get())

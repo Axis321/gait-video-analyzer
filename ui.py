@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import math
+import webbrowser
 import queue
 import subprocess
 import sys
@@ -25,6 +27,12 @@ class GaitApp(tk.Tk):
         self.configure(bg="#f3f6fa")
         self.video = tk.StringVar()
         self.output = tk.StringVar(value=str(APP_DIR / "output"))
+        self.scale = tk.StringVar()
+        self.direction = tk.StringVar(value="auto")
+        self.previous = tk.StringVar()
+        self.force_csv = tk.StringVar()
+        self.force_offset = tk.StringVar(value="0")
+        self.report_path = None
         self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
         self.running = False
         self._build()
@@ -70,19 +78,43 @@ class GaitApp(tk.Tk):
         ttk.Entry(row2, textvariable=self.output).pack(side="left", fill="x", expand=True, ipady=6)
         ttk.Button(row2, text="Choose…", command=self._pick_output).pack(side="left", padx=(8, 0))
 
+        options = ttk.LabelFrame(main, text="Optional measurement inputs", padding=12)
+        options.pack(fill="x", pady=(10, 0))
+        ttk.Label(options, text="Pixels per metre (known horizontal floor reference; leave blank if unknown)").pack(anchor="w")
+        scale_row = ttk.Frame(options)
+        scale_row.pack(fill="x", pady=(5, 8))
+        ttk.Entry(scale_row, textvariable=self.scale, width=12).pack(side="left")
+        ttk.Label(scale_row, text="Walking direction").pack(side="left", padx=(14, 6))
+        ttk.Combobox(scale_row, textvariable=self.direction, values=("auto", "left", "right"), state="readonly", width=8).pack(side="left")
+        for label, var, filetypes in (
+            ("Previous visit summary (JSON)", self.previous, [("Summary", "*.json")]),
+            ("Synchronized vertical force log (optional CSV)", self.force_csv, [("Force log", "*.csv")]),
+        ):
+            ttk.Label(options, text=label).pack(anchor="w")
+            r = ttk.Frame(options)
+            r.pack(fill="x", pady=(3, 6))
+            ttk.Entry(r, textvariable=var).pack(side="left", fill="x", expand=True)
+            ttk.Button(r, text="Browse…", command=lambda v=var, f=filetypes: self._pick_optional(v, f)).pack(side="left", padx=4)
+        r = ttk.Frame(options)
+        r.pack(fill="x")
+        ttk.Label(r, text="Force time offset (seconds)").pack(side="left")
+        ttk.Entry(r, textvariable=self.force_offset, width=9).pack(side="left", padx=8)
+
         actions = ttk.Frame(main)
         actions.pack(fill="x", pady=16)
         self.run_button = ttk.Button(actions, text="Analyze video", style="Run.TButton", command=self._run)
         self.run_button.pack(side="left")
         self.open_button = ttk.Button(actions, text="Open output folder", command=self._open_output, state="disabled")
         self.open_button.pack(side="left", padx=8)
+        self.report_button = ttk.Button(actions, text="Open detailed report", command=self._open_report, state="disabled")
+        self.report_button.pack(side="left", padx=(0, 8))
         self.progress = ttk.Progressbar(actions, mode="indeterminate", length=140)
         self.progress.pack(side="right", padx=(12, 0))
         self.status = ttk.Label(actions, text="Ready")
         self.status.pack(side="right")
 
         ttk.Label(main, text="RESULT", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 6))
-        self.result = tk.Text(main, height=10, wrap="word", bg="#ffffff", fg="#263746", relief="solid", borderwidth=1,
+        self.result = tk.Text(main, height=16, wrap="word", bg="#ffffff", fg="#263746", relief="solid", borderwidth=1,
                               font=("Consolas", 10), padx=12, pady=10, state="disabled")
         self.result.pack(fill="both", expand=True)
         ttk.Label(main, text="ESTIMATED GAIT STAGE PERCENTAGES", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(12, 5))
@@ -99,6 +131,15 @@ class GaitApp(tk.Tk):
             if self.output.get() == str(APP_DIR / "output"):
                 self.output.set(str(APP_DIR / "output" / Path(path).stem))
 
+    def _pick_optional(self, variable, filetypes) -> None:
+        path = filedialog.askopenfilename(filetypes=filetypes)
+        if path:
+            variable.set(path)
+
+    def _open_report(self) -> None:
+        if self.report_path and self.report_path.is_file():
+            webbrowser.open(self.report_path.resolve().as_uri())
+
     def _pick_output(self) -> None:
         path = filedialog.askdirectory(title="Choose output folder")
         if path:
@@ -109,7 +150,33 @@ class GaitApp(tk.Tk):
         if not video.is_file():
             messagebox.showerror("Choose a video", "Select a valid video file first.")
             return
-        out = Path(self.output.get())
+        args = ["--direction", self.direction.get()]
+        try:
+            if self.scale.get().strip():
+                scale = float(self.scale.get())
+                if not math.isfinite(scale) or scale <= 0:
+                    raise ValueError("Scale must be positive and finite.")
+                args += ["--pixels-per-metre", str(scale)]
+            if self.previous.get().strip():
+                previous = Path(self.previous.get())
+                if not previous.is_file():
+                    raise ValueError("Previous summary does not exist.")
+                args += ["--previous", str(previous.resolve())]
+            if self.force_csv.get().strip():
+                force = Path(self.force_csv.get())
+                if not force.is_file():
+                    raise ValueError("Force CSV does not exist.")
+                offset = float(self.force_offset.get())
+                if not math.isfinite(offset):
+                    raise ValueError("Force offset must be finite.")
+                args += ["--force-csv", str(force.resolve()), "--force-offset", str(offset)]
+        except ValueError as exc:
+            messagebox.showerror("Check measurement inputs", str(exc))
+            return
+        video = video.resolve()
+        out = Path(self.output.get()).resolve()
+        self.report_path = None
+        self.report_button.configure(state="disabled")
         self.running = True
         self.run_button.configure(state="disabled")
         self.open_button.configure(state="disabled")
@@ -118,16 +185,16 @@ class GaitApp(tk.Tk):
         self._set_result("Reading video and detecting pose landmarks…\n")
         self.phase_summary = {}
         self._redraw_phase_chart()
-        threading.Thread(target=self._worker, args=(video, out), daemon=True).start()
+        threading.Thread(target=self._worker, args=(video, out, args), daemon=True).start()
 
-    def _worker(self, video: Path, out: Path) -> None:
+    def _worker(self, video: Path, out: Path, args: list[str]) -> None:
         if getattr(sys, "frozen", False):
             model = RESOURCE_DIR / "models" / "pose_landmarker_lite.task"
             command = [sys.executable, "--run-analysis", str(video), "--out", str(out), "--model", str(model), "--no-display"]
         else:
             command = [sys.executable, str(ROOT / "gait_cv.py"), str(video), "--out", str(out), "--no-display"]
         try:
-            proc = subprocess.run(command, cwd=APP_DIR, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            proc = subprocess.run(command + args, cwd=APP_DIR, capture_output=True, text=True, encoding="utf-8", errors="replace")
             self.messages.put(("done", json.dumps({"code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "summary": str(out / f"{video.stem}_summary.json")})))
         except Exception as exc:  # surface launch errors in the window
             self.messages.put(("error", str(exc)))
@@ -162,6 +229,18 @@ class GaitApp(tk.Tk):
                               f"Complete gait cycles: {stage_analysis['complete_cycles']} · fallback boundaries: {stage_analysis['fallback_boundaries']}"]
                 else:
                     lines += ["", "Gait-stage percentages unavailable: no complete gait cycles detected."]
+                extended = summary.get("extended_gait", {})
+                if extended:
+                    lines += ["", "NEW VIDEO METRICS"]
+                    labels = {"walking_speed_m_s": "Speed (m/s)", "step_length_m": "Step length (m)", "stride_length_m": "Stride length (m)",
+                              "cadence_steps_min": "Cadence (steps/min)", "stance_percent": "Stance (%)", "swing_time_s": "Swing / lift-to-placement (s)"}
+                    for key, label in labels.items():
+                        val = extended["overall"].get(key)
+                        lines.append(f"{label}: {val:.2f}" if val is not None else f"{label}: unavailable")
+                    lines += ["", "Open detailed report for bilateral curves, phase angles, 3D playback and visit comparison."]
+                self.report_path = Path(summary["extended_report_html"]) if summary.get("extended_report_html") else None
+                if self.report_path and self.report_path.is_file():
+                    self.report_button.configure(state="normal")
                 lines += ["", "Files saved:", f"  {Path(payload['summary']).parent / (Path(payload['summary']).stem.replace('_summary', '_annotated') + '.mp4')}",
                           f"  {Path(payload['summary']).parent / (Path(payload['summary']).stem.replace('_summary', '_frames') + '.csv')}",
                           f"  {summary.get('stage_chart_svg', '')}",
@@ -227,3 +306,4 @@ if __name__ == "__main__":
         gait_cv.main()
         raise SystemExit(0)
     GaitApp().mainloop()
+

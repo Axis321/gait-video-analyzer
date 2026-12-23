@@ -69,3 +69,62 @@ The script reports a subject-held-out evaluation and saves a demo model. With ve
 The links above are reference implementations and dataset information, not cloned dependencies. The repository contains no patient video or dataset files.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled software and model licensing references.
+
+
+## Extended single-video gait report (experimental)
+
+Existing annotated video, original frame CSV, summary JSON and gait-stage SVG
+remain available. The desktop app additionally provides **Open detailed report**,
+which opens a self-contained HTML report locally in a browser. New outputs:
+
+- Bilateral hip/knee/ankle signed side-view estimates, video time traces,
+  average 0–100% gait-cycle curves, phase means and illustrative reference values.
+- Five visually estimated events (initial contact, foot flat, mid stance,
+  heel off and toe off) and the original eight-phase classification. Unobserved
+  events are omitted; phase boundaries may still use conventional timing.
+- Step and stride timing, walking speed, lengths, cadence, stance and swing
+  durations, joint range of motion and side-to-side ROM gaps.
+- Rotatable, hip-centred, model-inferred 3D skeleton playback and exported
+  `*_estimated_3d.json`. This is not calibrated multi-view triangulation.
+- Previous visit comparison from another extended summary JSON.
+- Optional calibrated vertical force CSV and total left/right loading share.
+  No synthetic force, pressure, muscle activation or Parkinson's stage is generated.
+
+### Recording and inputs
+
+Record a straight overground walk with a fixed, level side-view camera, both
+feet and shoulders visible, no zoom, turns or cuts. Multiple full strides
+are needed. Select walking direction explicitly when automatic detection is
+uncertain. For physical lengths and speed, measure the apparent pixel length
+of a known horizontal reference in the same walking plane (for example a 2 m
+reference appearing 400 px wide gives 200 px/m), then enter that scale.
+It is an approximation; perspective and depth variation degrade accuracy.
+Do not use this scale for treadmill measurements. Without scale, physical
+distances/speed are unavailable; timing and angles may still be reported.
+
+Select the prior session's `*_summary.json` to compare the same patient recorded
+under the same protocol; no automatic clinical interpretation is made.
+Optionally select a calibrated sensor CSV whose columns are
+`time_s,left_n,right_n`, with strictly increasing seconds and nonnegative
+vertical forces in newtons. Apply a known offset (seconds added to the sensor
+timestamps to align to video); the software does not automatically synchronize
+sensors. Imported force curves are separate from visually detected foot events.
+The integrated load share is not a regional pressure map.
+
+CLI example:
+
+```bash
+python gait_cv.py walk.mp4 --out output/walk --no-display --direction right --pixels-per-metre 200 --previous previous_summary.json
+```
+
+Optional CLI arguments: `--force-csv force.csv --force-offset 0.15`.
+Additional files: `*_report.html`, `*_estimated_3d.json`,
+`*_bilateral_angles.csv`, `*_foot_events.csv`.
+
+Run pure-Python synthetic measurement/report tests with
+`python -m unittest discover -s tests -v`. These tests do not establish accuracy
+on patient video. For real-world clinical use, validate against reference
+motion capture and force measurements with professional supervision.
+No patient videos, sensor files or reports should be committed to the public repo.
+
+Technical reference: [MediaPipe Pose Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker).

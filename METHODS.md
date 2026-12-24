@@ -17,7 +17,7 @@ World x = forward walking direction, y = left, z = upward from the floor, in met
 | Video | One side view or 2–4 calibrated views, plus MediaPipe Pose Landmarker .task model |
 | Previous session | Exported gait_cycles.csv |
 
-foot = left/right (none permitted only for zero-valued grid cells); joint = shoulder/hip/knee/ankle/heel/toe; pressure region = heel/midfoot/forefoot/toes (none only for zero pressure). Include a labeled zero for each foot at every sensor frame even when unloaded. Cell IDs unique at a timestamp. Invalid or ambiguous foot assignment must be resolved upstream, including two feet on the same tile. A sensor pipeline must calibrate raw ADC values and assign channel identity, geometry, foot and pressure region. No raw scanner driver, IOTA clustering, automatic cell-to-foot association, live capture or network transmission is implemented here.
+foot = left/right (none permitted only for zero-valued grid cells); joint = shoulder/hip/knee/ankle/heel/toe; pressure region = heel/midfoot/forefoot/toes (none only for zero pressure). Include a labeled zero for each foot at every sensor frame even when unloaded. Cell IDs unique at a timestamp. Invalid or ambiguous foot assignment must be resolved upstream, including two feet on the same tile. A sensor pipeline must calibrate raw ADC values and assign channel identity, geometry, foot and pressure region. No raw scanner driver, automatic cell-to-foot association, live capture or network transmission is implemented here.
 
 Multi-view JSON contains a cameras array matching the occupied video slots. Each camera has width_px, height_px, offset_s, P (a 3×4 camera projection matrix mapping world metres to undistorted pixels; positive depth) and optional K (3×3 intrinsics) and distortion (OpenCV coefficients). Use the actual calibration, not a fabricated matrix. Single-view entries instead require pixels_per_m, floor_v (vertical image coordinate of floor), forward_sign (+1 or -1), optional origin_u. Side-view measurements are planar and perspective-sensitive; no step width or calibrated 3D geometry. A supplied calibrated pose CSV can use either geometry, explicitly selected.
 
@@ -60,7 +60,29 @@ See the detailed Sensor fusion and cross-validation section of README.md. The so
 - Surface EMG for accessible muscle electrical activity; not a direct muscle-force measurement.
 - Validated static optimization or other muscle-force/activation estimates, joint loading and 3D muscle visualization. Do not infer muscle weakness or treatment decisions from video alone.
 - Hardware streaming, synchronized cameras/TV, acquisition on Raspberry Pi 5 and ESP32-P4 results tablet; actual performance and runtime compatibility remain untested.
-- IOTA-based raw 2D LiDAR clustering, scanner-to-scanner fusion, occlusion handling, coordinate mapping, automatic pressure/foot region association and validated uncertainty calibration. Processed camera/LiDAR ankle agreement and optional calibrated inverse-variance fusion are implemented in fusion.py; see README.
+- Live LiDAR acquisition, automatic extrinsic calibration and automatic pressure region association.
 - Structural validation, sensor calibration, test–retest reliability, measurement uncertainty, clinical reference protocol and data governance.
 
 References: [AAPM&R normal gait biomechanics](https://now.aapmr.org/biomechanics-normal-gait/), [Gait Analysis Using Wearable Sensors](https://pmc.ncbi.nlm.nih.gov/articles/PMC3304165/), [2D LiDAR gait study](https://pubmed.ncbi.nlm.nih.gov/33430161/), [OpenSim static optimization](https://opensimconfluence.atlassian.net/wiki/spaces/OpenSim/pages/53085189/Working%2Bwith%2BStatic%2BOptimization), [MediaPipe Pose Landmarker](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker).
+
+
+## Offline LiDAR tracking
+
+Based on the inertia principle in [Yoon et al. §2.3](https://doi.org/10.3390/s21020414). The circle fit, thresholds, dual-scanner association and stationary-bout rules are project choices. Published validation does not transfer.
+
+Example geometry only. Replace all values. World x follows walking direction and positive y points to the walker's left. One straight pass per upload. A single scanner uses only the first entry.
+
+```json
+{"scanners":[
+  {"x_m":0,"y_m":0,"yaw_deg":0,"offset_s":0,"roi_m":[1,7,-0.6,0.6]},
+  {"x_m":8,"y_m":0,"yaw_deg":180,"offset_s":0,"roi_m":[1,7,-0.6,0.6]}
+],"sync_s":0.015,"merge_m":0.065,"hold_s":0.3}
+```
+
+1. Convert vendor data to metres and counterclockwise degrees from scanner +x. Group by sweep time in seconds. A zero range denotes a missing return. Preserve empty sweeps with a zero row. Add each offset. Rotate by yaw, translate by scanner location and crop to [xmin,xmax,ymin,ymax].
+2. Find connected groups via KD-tree neighbours (link_m 0.045). Require three points, principal-axis span within min_m 0.045 and max_m 0.19, and minor/major singular value ratio at least bend 0.055. Fit circles by least squares. Accept radius 25–110 mm and radial SD up to 15 mm. These are ankle-centre proxies.
+3. A defines output times. Greedily pair unused B scans within sync_s. Minimize total candidate distance by linear assignment within merge_m. Average matched centres and retain single-view candidates. B-only times outside A coverage are discarded. Audit includes clock skew and candidate counts.
+4. Initialize from exactly two candidates separated laterally by at least 9 cm. Larger y is provisionally left. Minimize summed velocity-change norms over distinct assignments, including missing observations. Speed gate 5 m/s, prediction error gate 0.08 + 3.5 dt metres, missing penalty 4.5 m/s. Abstain for cost margins below 0.15 m/s. After hold_s reset both identities. Never export predicted points during occlusion.
+5. Stationary bouts require ankle speed at most 0.22 m/s for at least 0.12 s. Median positions give alternating forward and lateral differences. Same-foot displacement divided by onset interval gives speed, 120 divided by that interval gives cadence. Gaps block comparisons. Review truncated bouts, starts, pauses, turns, crossed legs and label resets against video. Ankle stationarity cannot establish heel contact, toe-off or vertical clearance. These separate proxies never supply missing phase boundaries.
+
+Validate on synchronized annotated scans. Check side swaps, dropout, centre error and event timing independently. Nearby objects, aids, sparse returns and merged legs can lead to false tracks. Keep scanner axes and time alignment consistent with the camera and floor data.

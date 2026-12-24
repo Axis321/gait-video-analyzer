@@ -1,10 +1,10 @@
 .venv/
 __pycache__/
-*.py[cod]
+*.pyc
+*.mp4
+*.avi
+*.mov
+*.task
 output/
-data/
-labels.csv
-models/*.task
-build/
-dist/
-*.spec
+patient_data/
+.streamlit/secrets.toml

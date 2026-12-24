@@ -142,3 +142,20 @@ open the original. Only the single supplied camera is shown; other slots
 are explicitly empty. Sensor alignment is manual; true multicamera
 reconstruction, automatic sync, LiDAR and regional pressure remain pending.
 The report is generated from actual analysis output, not simulated curves.
+
+## Considerations / deferred research
+
+This section records open design questions for later review. These items are not finalized requirements, committed hardware choices or implemented clinical features.
+
+### Muscle activation and joint forces (deferred)
+
+- [ ] Investigate OpenSim integration using calibrated 3D motion data, a subject-scaled musculoskeletal model and measured or appropriately modeled external loads.
+- [ ] Evaluate six-axis force plates for measuring three force and three moment components. The proposed vertical load-cell checkerboard and thin-film pressure matrix do not directly measure horizontal ground reaction forces or free moments. Missing components must not be silently replaced with zeros or presented as measured data.
+- [ ] Evaluate surface EMG as an optional, synchronized reference for electrical activation of accessible muscles. EMG does not directly measure muscle force, and not all muscles are accessible via surface electrodes.
+- [ ] Assess inverse dynamics for net joint moments and muscle-force/activation estimation via static optimization or other validated modeling methods. Distinguish estimated joint loads, muscle forces and model activation from direct measurements.
+- [ ] Consider a 3D muscle visualization and phase-specific activation comparison only after validating the estimates. Do not infer that a muscle is inactive, weak or needs a specific treatment solely from video or pressure data.
+- [ ] Define synchronization, calibration, data-quality checks, uncertainty reporting and reference-equipment validation with biomechanics/clinical professionals before any patient-facing use.
+
+**Status:** Deferred for later discussion. OpenSim, six-axis force plates, EMG, muscle activation visualization and comprehensive joint-force estimation are not confirmed additions to the current build. Retain the existing gait analysis workflow without fabricated muscle or joint-force outputs.
+
+Reference: [OpenSim — Static Optimization](https://opensimconfluence.atlassian.net/wiki/spaces/OpenSim/pages/53085189/Working%2Bwith%2BStatic%2BOptimization).

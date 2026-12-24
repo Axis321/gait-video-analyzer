@@ -10,6 +10,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import analysis as a
 import fusion
+import iota
 import video
 
 st.set_page_config(page_title="GaitLab | Research workstation",page_icon="🦶",layout="wide")
@@ -22,7 +23,7 @@ st.title("GaitLab")
 st.caption("Clinical research workstation · multimodal gait analysis")
 st.info("Research prototype — not clinically validated. Use de-identified, consented data locally. No automatic disease staging or treatment recommendations.")
 
-def read(file):return pd.read_csv(file) if file is not None else None
+def read(file):return pd.read_csv(io.BytesIO(file.getvalue())) if file is not None else None
 def download(df,name,label):
     if df is not None and not df.empty:st.download_button(label,df.to_csv(index=False).encode(),name+".csv","text/csv",key="dl-"+name)
 def plot_line(df,x,y,color=None,title=None):
@@ -81,14 +82,25 @@ with tabs[0]:
         pressure_file=st.file_uploader("Thin-film pressure mat CSV",type="csv",help="time_s,cell_id,foot,x_m,y_m,pressure_kpa,area_m2,region")
         pressure_offset=st.number_input("Pressure time offset (s)",value=0.,format="%.3f")
     with c2:
-        lidar_file=st.file_uploader("LiDAR ankle tracks CSV",type="csv",help="time_s,foot,x_m,y_m; IOTA or equivalent upstream tracking output")
-        lidar_offset=st.number_input("LiDAR time offset (s)",value=0.,format="%.3f")
+        raw_mode=st.checkbox("Process raw LiDAR scans with IOTA")
+        lidar_file=st.file_uploader("Scanner A polar CSV" if raw_mode else "Tracked ankle CSV",type="csv")
+        lidar_offset=0.
+        scanner_b=None
+        calibration=None
+        if raw_mode:
+            scanner_b=st.file_uploader("Optional scanner B polar CSV",type="csv")
+            st.caption("time_s,angle_deg,range_m · one common time per sweep. Enter measured scanner poses and clock offsets. Duplicate the scanner entry for B.")
+            calibration=st.text_area("LiDAR calibration JSON",json.dumps({"scanners":[{"x_m":0,"y_m":0,"yaw_deg":0,"offset_s":0,"roi_m":[0,8,-.6,.6]}]},indent=2))
+            confirmed=st.checkbox("I verified the calibration and +x walking direction, with +y to the walker's left")
+        else:
+            lidar_offset=st.number_input("LiDAR time offset (s)",value=0.,format="%.3f")
         pose_offset=st.number_input("Imported pose time offset (s)",value=0.,format="%.3f")
         previous=st.file_uploader("Previous session gait cycles CSV",type="csv",help="Exported gait_cycles.csv from the same protocol")
     st.caption("Positive offset is added to the source clock. All streams must use the same floor-aligned metric coordinate system. Foot and region labels must be verified before upload; no automatic raw point-cloud clustering or tile assignment yet.")
     with st.expander("CSV templates and calibration format"):
         templates={
           "pose":"time_s,foot,joint,x_m,y_m,z_m\n",
+          "polar":"time_s,angle_deg,range_m\n",
           "lidar":"time_s,foot,x_m,y_m\n",
           "load_cells":"time_s,cell_id,foot,x_m,y_m,force_n\n",
           "pressure":"time_s,cell_id,foot,x_m,y_m,pressure_kpa,area_m2,region\n",
@@ -125,7 +137,20 @@ with tabs[0]:
             if load_file:raw_load,load=a.sensor_grid(read(load_file),"load",load_offset)
             elif bilateral:load=a.bilateral_force(read(bilateral),load_offset)
             if pressure_file:raw_pressure,pressure=a.sensor_grid(read(pressure_file),"pressure",pressure_offset)
-            if lidar_file:lidar=a.lidar_table(read(lidar_file),lidar_offset)
+            audit=None
+            if raw_mode:
+                if not confirmed or lidar_file is None:
+                    raise ValueError("Verify scanner geometry and supply A before tracking.")
+                inputs=[read(lidar_file)]
+                if scanner_b is not None:
+                    inputs.append(read(scanner_b))
+                lidar,audit=iota.track(inputs,json.loads(calibration))
+                if lidar.empty:
+                    st.dataframe(audit)
+                    raise ValueError("No separated ankle pair. Review ROI, scan density and calibration.")
+            elif lidar_file:
+                lidar=a.lidar_table(read(lidar_file),lidar_offset)
+            proxies=iota.stationary_steps(lidar,max_gap) if lidar is not None else None
             force=load if load is not None else pressure
             if all(x is None for x in (pose,force,lidar)):raise ValueError("No usable measurement source supplied.")
             if event_window<event_limit:raise ValueError("Event pairing window must be at least the event disagreement limit.")
@@ -134,6 +159,7 @@ with tabs[0]:
                           camera_sigma_m=camera_sigma if weighted else None,lidar_sigma_m=lidar_sigma if weighted else None,
                           force_offset_s=load_offset,pressure_offset_s=pressure_offset,lidar_offset_s=lidar_offset,pose_offset_s=pose_offset,
                           contact_on_n=on,contact_off_n=off,max_gap_s=max_gap,ground_m=ground,vertical_degrees=vert)
+            settings["scanner_config"]=json.loads(calibration) if raw_mode else None
             ankles=fusion.ankle_tracks(pose,lidar,tol,ankle_limit,planar,settings["camera_sigma_m"],settings["lidar_sigma_m"])
             force_checks=fusion.force_checks(load,pressure,tol,force_limit,cop_limit)
             candidates=fusion.contact_candidates(load,pressure,pose,on,off,max_gap,ground)
@@ -146,7 +172,7 @@ with tabs[0]:
             cycle_verification=fusion.cycle_checks(cycles,events,ankles,force_checks)
             if planar and not cycles.empty:cycles["step_width_m"]=np.nan
             angles=a.angles(pose)
-            st.session_state.result=dict(pose=pose,planar=planar,load=load,pressure=pressure,raw_load=raw_load,raw_pressure=raw_pressure,lidar=lidar,events=events,cycles=cycles,angles=angles,mass=mass,gap=max_gap,tol=tol,session=session,prior=read(previous),ankles=ankles,force_checks=force_checks,candidates=candidates,event_checks=event_checks,verification=quality,verification_settings=settings,cycle_verification=cycle_verification)
+            st.session_state.result=dict(scan_audit=audit,proxies=proxies,pose=pose,planar=planar,load=load,pressure=pressure,raw_load=raw_load,raw_pressure=raw_pressure,lidar=lidar,events=events,cycles=cycles,angles=angles,mass=mass,gap=max_gap,tol=tol,session=session,prior=read(previous),ankles=ankles,force_checks=force_checks,candidates=candidates,event_checks=event_checks,verification=quality,verification_settings=settings,cycle_verification=cycle_verification)
             st.success("Analysis complete. Open the result tabs.")
         except Exception as e:st.error(f"Analysis stopped: {e}")
 
@@ -242,6 +268,12 @@ if r is not None:
             st.plotly_chart(fig,use_container_width=True);download(pose,"pose_coordinates","Export motion coordinates")
         if ld is not None:
             st.subheader("LiDAR ankle tracks")
+            download(ld,"tracked_ankles","Export ankle coordinates")
+            if r["scan_audit"] is not None:
+                st.warning("Check lateral initialization and reinitializations against video. Crossing or occlusion can swap foot labels.")
+                show_table(r["scan_audit"],"scan_audit")
+            st.caption("Stationary ankle estimates only. These timing proxies are separate from measured foot contacts.")
+            show_table(r["proxies"],"ankle_step_proxies")
             st.plotly_chart(px.line(ld,x="x_m",y="y_m",color="foot",hover_data=["time_s"]),use_container_width=True)
     with tabs[4]:
         st.subheader("Event timeline")
@@ -257,7 +289,7 @@ if r is not None:
         else:st.caption("Upload a prior exported gait-cycle CSV recorded under the same protocol.")
         st.subheader("Export analysis")
         def csv_records(df):return json.loads(df.to_json(orient="records")) if df is not None else None
-        payload={"session":r["session"],"research_only":True,"mass_kg":r["mass"] or None,"planar":r["planar"],"cycles":csv_records(c),"events":csv_records(ev),"angles":csv_records(ang),"load":csv_records(load),"pressure":csv_records(pr),"pose":csv_records(pose),"lidar":csv_records(ld),"ankle_tracks":csv_records(r["ankles"]),"force_checks":csv_records(r["force_checks"]),"contact_candidates":csv_records(r["candidates"]),"contact_event_checks":csv_records(r["event_checks"]),"verification_summary":csv_records(r["verification"]),"cycle_verification":csv_records(r["cycle_verification"]),"verification_settings":r["verification_settings"]}
+        payload={"scan_audit":csv_records(r["scan_audit"]),"ankle_proxies":csv_records(r["proxies"]),"session":r["session"],"research_only":True,"mass_kg":r["mass"] or None,"planar":r["planar"],"cycles":csv_records(c),"events":csv_records(ev),"angles":csv_records(ang),"load":csv_records(load),"pressure":csv_records(pr),"pose":csv_records(pose),"lidar":csv_records(ld),"ankle_tracks":csv_records(r["ankles"]),"force_checks":csv_records(r["force_checks"]),"contact_candidates":csv_records(r["candidates"]),"contact_event_checks":csv_records(r["event_checks"]),"verification_summary":csv_records(r["verification"]),"cycle_verification":csv_records(r["cycle_verification"]),"verification_settings":r["verification_settings"]}
         st.download_button("Download session JSON",json.dumps(payload,indent=2),"session.json","application/json")
     with tabs[6]:
         st.subheader("Cross-sensor verification")
@@ -277,3 +309,4 @@ else:
 with tabs[5]:
     st.subheader("Calculation methods and limitations")
     st.markdown(Path(__file__).with_name("METHODS.md").read_text(encoding="utf-8"))
+

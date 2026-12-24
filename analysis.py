@@ -130,7 +130,7 @@ def angles(pose):
         rows.append({"time_s":t,"foot":s,"hip_flex_deg":angle(trunk,thigh),"knee_flex_deg":angle(shin,thigh),"ankle_dorsi_deg":angle(np.array([-shin[2],0,shin[0]]) if shin is not None else None,foot) if foot is not None else np.nan})
     return pd.DataFrame(rows)
 
-def events_and_cycles(force,pressure,pose,lidar,on=20.,off=10.,tol=.035,max_gap=.15,ground_tol=.025,vertical_tol=8.):
+def events_and_cycles(force,pressure,pose,lidar,on=20.,off=10.,tol=.035,max_gap=.15,ground_tol=.025,vertical_tol=8., ankle_tracks=None, force_source="vertical force"):
     ev=[];cycles=[]
     contacts={}
     pose_groups={(s,j):d.sort_values("time_s") for (s,j),d in pose.groupby(["foot","joint"])} if pose is not None else {}
@@ -138,12 +138,12 @@ def events_and_cycles(force,pressure,pose,lidar,on=20.,off=10.,tol=.035,max_gap=
     def point_at(s,j,t):
         r=nearest(pose_groups.get((s,j),pd.DataFrame()),t,tol)
         return None if r is None else r[["x_m","y_m","z_m"]].to_numpy(float)
-    motion_times=np.unique(np.concatenate([pose.time_s.unique() if pose is not None else np.array([]),lidar.time_s.unique() if lidar is not None else np.array([])]))
+    motion_times=np.unique(np.concatenate([pose.time_s.unique() if pose is not None else np.array([]),lidar.time_s.unique() if lidar is not None else np.array([]),ankle_tracks.time_s.unique() if ankle_tracks is not None else np.array([])]))
     def add(s,t,e,source):ev.append({"foot":s,"time_s":float(t),"event":e,"source":source})
     for s in SIDES:
         f=force[force.foot==s].sort_values("time_s") if force is not None else None
         if f is not None and len(f):
-            hits=crossing_events(f.time_s,f.force_n,on,off,max_gap);src="vertical force"
+            hits=crossing_events(f.time_s,f.force_n,on,off,max_gap);src=force_source
         elif pose is not None:
             v=pose[(pose.foot==s)&pose.joint.isin(["heel","toe"])].pivot(index="time_s",columns="joint",values="z_m").dropna()
             if set(v.columns)=={"heel","toe"}:
@@ -158,7 +158,11 @@ def events_and_cycles(force,pressure,pose,lidar,on=20.,off=10.,tol=.035,max_gap=
         if df is None or df.empty:return False
         t=np.sort(df.time_s.unique()); sub=t[(t>=a-tol)&(t<=b+tol)]
         return len(sub)>1 and sub[0]<=a+tol and sub[-1]>=b-tol and np.max(np.diff(sub))<=max_gap
+    track_groups={s:d.sort_values("time_s") for s,d in ankle_tracks.groupby("foot")} if ankle_tracks is not None else {}
     def position(s,t):
+        if ankle_tracks is not None:
+            r=nearest(track_groups.get(s,pd.DataFrame()),t,tol)
+            return float(r.x_m) if r is not None and np.isfinite(r.x_m) else None
         if lidar is not None:
             r=nearest(lidar_groups.get(s,pd.DataFrame()),t,tol)
             if r is not None:return float(r.x_m)
@@ -205,7 +209,7 @@ def events_and_cycles(force,pressure,pose,lidar,on=20.,off=10.,tol=.035,max_gap=
                 if x1 is None or x2 is None:prev=None;continue
                 diff=x1-x2
                 if prev is not None and prev[1]<0<=diff and t-prev[0]<=max_gap:
-                    pass_t=float(t);add(s,pass_t,"Feet adjacent","LiDAR/camera ankle tracks");break
+                    pass_t=float(t);add(s,pass_t,"Feet adjacent","verified/selected ankle tracks" if ankle_tracks is not None else "LiDAR/camera ankle tracks");break
                 prev=(t,diff)
             if pose is not None and pass_t is not None:
                 previous=None

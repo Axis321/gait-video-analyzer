@@ -9,6 +9,7 @@ import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 import analysis as a
+import fusion
 import video
 
 st.set_page_config(page_title="GaitLab | Research workstation",page_icon="🦶",layout="wide")
@@ -41,9 +42,18 @@ with st.sidebar:
     max_gap=st.number_input("Maximum accepted sample gap (s)",min_value=.01,value=.15,format="%.3f")
     ground=st.number_input("Camera contact height tolerance (m)",min_value=.001,value=.025,format="%.3f")
     vert=st.number_input("Vertical tibia tolerance (degrees)",min_value=1.,value=8.)
+    st.subheader("Sensor verification")
+    force_limit=st.number_input("Force disagreement limit (N)",min_value=0.1,value=30.)
+    cop_limit=st.number_input("CoP disagreement limit (m)",min_value=.001,value=.05,format="%.3f")
+    ankle_limit=st.number_input("Ankle disagreement limit (m)",min_value=.001,value=.08,format="%.3f")
+    event_limit=st.number_input("Event disagreement limit (s)",min_value=.001,value=.05,format="%.3f")
+    event_window=st.number_input("Event pairing window (s)",min_value=.001,value=.15,format="%.3f")
+    weighted=st.checkbox("Enable calibrated uncertainty-weighted ankle fusion",help="Only for equivalent physical landmarks, calibrated uncertainties, and approximately independent unbiased errors.")
+    camera_sigma=st.number_input("Camera position standard uncertainty (m)",min_value=.001,value=.03,format="%.3f",disabled=not weighted)
+    lidar_sigma=st.number_input("LiDAR position standard uncertainty (m)",min_value=.001,value=.03,format="%.3f",disabled=not weighted)
     st.caption("Thresholds are initial research settings requiring validation, not clinical standards.")
 
-tabs=st.tabs(["1 · Recordings & inputs","2 · Gait overview","3 · Force & pressure","4 · Motion & joints","5 · Events & comparison","6 · Methods & considerations"])
+tabs=st.tabs(["1 · Recordings & inputs","2 · Gait overview","3 · Force & pressure","4 · Motion & joints","5 · Events & comparison","6 · Methods & considerations","7 · Sensor verification"])
 with tabs[0]:
     st.subheader("Video recordings")
     st.caption("Upload up to four synchronized, fixed, constant-frame-rate views. Use calibrated geometry for physical measurements.")
@@ -118,10 +128,25 @@ with tabs[0]:
             if lidar_file:lidar=a.lidar_table(read(lidar_file),lidar_offset)
             force=load if load is not None else pressure
             if all(x is None for x in (pose,force,lidar)):raise ValueError("No usable measurement source supplied.")
-            events,cycles=a.events_and_cycles(force,pressure,pose,lidar,on,off,tol,max_gap,ground,vert)
+            if event_window<event_limit:raise ValueError("Event pairing window must be at least the event disagreement limit.")
+            settings=dict(match_tolerance_s=tol,force_limit_n=force_limit,cop_limit_m=cop_limit,ankle_limit_m=ankle_limit,
+                          event_limit_s=event_limit,event_pairing_window_s=event_window,weighted=weighted,
+                          camera_sigma_m=camera_sigma if weighted else None,lidar_sigma_m=lidar_sigma if weighted else None,
+                          force_offset_s=load_offset,pressure_offset_s=pressure_offset,lidar_offset_s=lidar_offset,pose_offset_s=pose_offset,
+                          contact_on_n=on,contact_off_n=off,max_gap_s=max_gap,ground_m=ground,vertical_degrees=vert)
+            ankles=fusion.ankle_tracks(pose,lidar,tol,ankle_limit,planar,settings["camera_sigma_m"],settings["lidar_sigma_m"])
+            force_checks=fusion.force_checks(load,pressure,tol,force_limit,cop_limit)
+            candidates=fusion.contact_candidates(load,pressure,pose,on,off,max_gap,ground)
+            available={name for name,df in (("load",load),("pressure",pressure),("camera_height_proxy",pose)) if df is not None and not df.empty}
+            event_checks=fusion.event_checks(candidates,available,event_limit,event_window)
+            quality=fusion.summarize(ankles,force_checks,event_checks)
+            events,cycles=a.events_and_cycles(force,pressure,pose,lidar,on,off,tol,max_gap,ground,vert,
+                ankle_tracks=ankles,force_source="load-cell vertical force" if load is not None else "pressure-derived vertical force")
+            events=fusion.annotate_events(events,event_checks)
+            cycle_verification=fusion.cycle_checks(cycles,events,ankles,force_checks)
             if planar and not cycles.empty:cycles["step_width_m"]=np.nan
             angles=a.angles(pose)
-            st.session_state.result=dict(pose=pose,planar=planar,load=load,pressure=pressure,raw_load=raw_load,raw_pressure=raw_pressure,lidar=lidar,events=events,cycles=cycles,angles=angles,mass=mass,gap=max_gap,tol=tol,session=session,prior=read(previous))
+            st.session_state.result=dict(pose=pose,planar=planar,load=load,pressure=pressure,raw_load=raw_load,raw_pressure=raw_pressure,lidar=lidar,events=events,cycles=cycles,angles=angles,mass=mass,gap=max_gap,tol=tol,session=session,prior=read(previous),ankles=ankles,force_checks=force_checks,candidates=candidates,event_checks=event_checks,verification=quality,verification_settings=settings,cycle_verification=cycle_verification)
             st.success("Analysis complete. Open the result tabs.")
         except Exception as e:st.error(f"Analysis stopped: {e}")
 
@@ -129,6 +154,8 @@ r=st.session_state.get("result")
 if r is not None:
     c=r["cycles"];ev=r["events"];pose=r["pose"];load=r["load"];pr=r["pressure"];ang=r["angles"];ld=r["lidar"]
     with tabs[1]:
+        if r["verification"].disagreement.sum():
+            st.warning("Sensor disagreements detected. Review Sensor verification before interpreting results; primary force events are retained as unverified and conflicting ankle samples are withheld.")
         st.subheader("Session overview · "+r["session"])
         show_table(a.data_quality({"pose":pose,"load":load,"pressure":pr,"LiDAR":ld}),"data_quality")
         if c.empty:st.warning("No complete gait cycles detected. Check sensor coverage, thresholds and alignment.")
@@ -181,9 +208,7 @@ if r is not None:
             # Per-foot regional lines avoid connecting simultaneous sides.
             for s in a.SIDES:plot_line(pr[pr.foot==s],"time_s",["heel_n","midfoot_n","forefoot_n","toes_n"],title=s.title()+" regional loading (N)")
         if load is not None and pr is not None:
-            merged=pd.merge_asof(load.sort_values("time_s"),pr.sort_values("time_s"),on="time_s",by="foot",direction="nearest",tolerance=r["tol"],suffixes=("_load","_pressure"))
-            merged["vertical_difference_n"]=merged.force_n_load-merged.force_n_pressure
-            plot_line(merged,"time_s","vertical_difference_n","foot","Load-cell minus pressure-derived force (N)")
+            plot_line(r["force_checks"],"time_s","difference_n","foot","Load-cell minus pressure-derived force (N)")
     with tabs[3]:
         st.subheader("Joint motion")
         st.caption("Sagittal-plane signed estimates; not anatomical 3D joint rotations. Model-based muscle forces are deferred.")
@@ -232,10 +257,21 @@ if r is not None:
         else:st.caption("Upload a prior exported gait-cycle CSV recorded under the same protocol.")
         st.subheader("Export analysis")
         def csv_records(df):return json.loads(df.to_json(orient="records")) if df is not None else None
-        payload={"session":r["session"],"research_only":True,"mass_kg":r["mass"] or None,"planar":r["planar"],"cycles":csv_records(c),"events":csv_records(ev),"angles":csv_records(ang),"load":csv_records(load),"pressure":csv_records(pr)}
+        payload={"session":r["session"],"research_only":True,"mass_kg":r["mass"] or None,"planar":r["planar"],"cycles":csv_records(c),"events":csv_records(ev),"angles":csv_records(ang),"load":csv_records(load),"pressure":csv_records(pr),"pose":csv_records(pose),"lidar":csv_records(ld),"ankle_tracks":csv_records(r["ankles"]),"force_checks":csv_records(r["force_checks"]),"contact_candidates":csv_records(r["candidates"]),"contact_event_checks":csv_records(r["event_checks"]),"verification_summary":csv_records(r["verification"]),"cycle_verification":csv_records(r["cycle_verification"]),"verification_settings":r["verification_settings"]}
         st.download_button("Download session JSON",json.dumps(payload,indent=2),"session.json","application/json")
+    with tabs[6]:
+        st.subheader("Cross-sensor verification")
+        st.caption("Agreement under configurable research thresholds is not clinical accuracy or validation. Unmatched and single-source readings are not verified. Conflicting ankle samples are withheld, and force events remain primary.")
+        show_table(r["verification"],"verification_summary")
+        show_table(r["cycle_verification"],"cycle_verification")
+        show_table(r["ankles"],"selected_ankle_tracks")
+        plot_line(r["ankles"],"time_s","difference_m","foot","Camera–LiDAR ankle difference (m)")
+        show_table(r["force_checks"],"force_pressure_checks")
+        show_table(r["candidates"],"independent_contact_candidates")
+        show_table(r["event_checks"],"contact_event_checks")
+        st.json(r["verification_settings"])
 else:
-    for tab in tabs[1:5]:
+    for tab in [*tabs[1:5],tabs[6]]:
         with tab:st.caption("Upload data and analyze a session to view results.")
 
 with tabs[5]:

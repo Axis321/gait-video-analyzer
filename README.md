@@ -1,71 +1,93 @@
-# Gait Video Analyzer
+# GaitLab — multimodal gait research workstation
 
-This project uses OpenCV to read and annotate video and the MediaPipe Tasks Pose Landmarker to track body landmarks. It exports normalized hip, knee, and ankle coordinates plus frame-level knee and hip angles to CSV. It also includes a small example of training a sequence classifier from manually labeled videos.
+Clean replacement for the original single-video analyzer, built as a local browser-based Python dashboard. The older application remains in its original Git branches.
 
-For Windows with MediaPipe 0.10.30, the app applies a runtime compatibility fix for the package's missing `free` export before starting pose detection.
+## Launch
+Use Python 3.11 or 3.12 (64-bit), preferably on a development PC first.
 
-The output is an educational/research feature pipeline. The gait-stage graph estimates initial contact, loading response, mid stance, terminal stance, pre-swing, initial swing, mid-swing, and terminal swing. It estimates contact and toe-off from heel/toe height, uses visible kinematic events when possible, and falls back to conventional cycle timing for hidden events. The most frequent stage is highlighted and each stage gets a percentage of classified frames. These estimates have not been validated for clinical decisions; review the source video and compare with clinical measurements before use in care. A classifier trained from a small or non-representative set is not a validated clinical tool.
-
-## Supported computers
-
-The bundled application targets Windows 10/11 on x64 (Intel or AMD) laptops. The standalone EXE contains its Python runtime, so Python does not need to be installed on the laptop that runs it. This build does not target macOS, Linux, Windows ARM, or every possible driver/security configuration.
-
-## Setup
-
-Use 64-bit Python 3.15. The current code uses MediaPipe Tasks, which requires the downloaded Pose Landmarker model file.
-
-```powershell
-py -3.15 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
 ```
 
-On Windows, double-click `Start Gait Analyzer.bat` instead. On first launch it creates `.venv`, installs the packages, downloads Google's Lite Pose Landmarker model, and opens the desktop app. Python 3.15 and an internet connection are needed for first-time setup. If `.venv` already exists from another Python version, delete that folder before launching so the batch file can recreate it with 3.15.
+Open the local address printed by Streamlit. The configured server listens on localhost only. For extraction, provide a compatible official MediaPipe Pose Landmarker .task model (download via the [MediaPipe model documentation](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker)); the file is not bundled. CSV-only calculation does not need the model.
 
-## Build a standalone EXE
+## Workflow
+1. Upload recordings/pose coordinates, camera calibration, vertical load-cell CSV, pressure mat CSV, LiDAR ankle tracks and optional prior session.
+2. Review clock offsets, units, calibration and analysis settings.
+3. Analyze and review overview, force/pressure results, motion capture, joint angles, events and comparison.
+4. Export tables and session JSON for further research.
 
-On a Windows computer with 64-bit Python 3.15 installed, double-click `Build Gait Analyzer EXE.bat`. It installs PyInstaller into `.venv`, downloads the model if needed, and packages the UI, analysis code, dependencies, and model into `dist\GaitAnalyzer_Updated.exe`. The EXE does not need Python installed on the computer where it runs. Build on Windows to create a Windows EXE; PyInstaller is not a cross-compiler. The EXE writes results under an `output` folder next to the EXE by default. If Inno Setup is installed, the same script also builds `dist\installer\GaitVideoAnalyzerSetup-x64.exe` with shortcuts.
+See [METHODS.md](METHODS.md) for exact CSV schemas, eight-phase event logic, formulae, limitations and deferred decisions.
 
-The prebuilt Windows x64 EXE is available on the [v0.3.1 release page](https://github.com/user2453/gait-video-analyzer/releases/tag/v0.3.1).
+## Proposed hardware
+Four synchronized RGB cameras, stationary ankle-height 2D LiDAR, load-cell checkerboard plus thin-film pressure mapping, Raspberry Pi 5 and TV, ESP32-P4 result display. Independent acquisition/processing firmware, hardware streaming and onboard performance are not yet implemented/tested. Four-corner plate is an alternate vertical-force design, not required. Six-axis force plates and EMG remain considerations.
 
-In the app, choose a video, choose an output folder if desired, and click **Analyze video**. Results and saved file paths appear in the result panel. Use **Open output folder** to view the generated files.
-
-## Analyze a video
-
-Put a side-view walking clip in `data` (or supply any path):
-
-```powershell
-python gait_cv.py data\walk_001.mp4 --out output\features
+## Tests
+```bash
+python -m unittest discover -s tests -v
 ```
 
-The command writes an annotated MP4, frame-by-frame CSV, JSON summary, and SVG graph with all eight estimated gait stages. The graph marks the most frequent stage and reports the percentage of classified frames in each stage. No percentages are produced when the video does not contain a complete detected gait cycle. Press `q` to stop preview. To process without a window:
+The tests use synthetic geometry and force signals; they are not patient validation. The original application is intentionally not part of this replacement branch. No clinical stage or treatment recommendation is inferred. Store consented data locally; do not commit recordings, sensor data or reports. Research only until professionally validated.
 
-```powershell
-python gait_cv.py data\walk_001.mp4 --out output\features --no-display
-```
+## Sensor fusion and cross-validation
 
-For a webcam, use `python gait_cv.py 0`. Use a stable camera perpendicular to the walking direction and keep the whole body visible. Angles are 2D image-plane estimates, so camera placement and occlusion affect them.
+The standalone `fusion.py` module is invoked during every **Analyze session** run. It keeps the individual sources visible, checks independent estimates against one another, selects or combines compatible observations and provides a traceable audit in **7 · Sensor verification**. It does not certify clinical accuracy. The module uses already calibrated, time-stamped, foot-labelled data, not raw hardware output.
 
-## Training example
+### 1. Common time and geometry
 
-The included `labels.example.csv` shows the required format. Copy it to `labels.csv`, add one row per video, and use a consistent `subject_id` for every recording of the same person. Labels should represent the categories you intend to study, and videos should be split by person to avoid placing the same person's recordings in both train and evaluation sets.
+- All time values are in seconds. Each uploaded stream has a separately configurable clock offset (added to its original timestamps); camera calibration includes per-camera offsets. No automatic clock synchronisation, clock drift estimation, time warping or hardware triggering is implemented.
+- All measurements must refer to the same floor-aligned metric frame: x forward, y left, z upward. Fix the camera and LiDAR extrinsics upstream. Camera anatomical ankle landmarks and LiDAR observed leg centroids can differ physically: transform/calibrate them to an equivalent target before quantitative fusion.
+- Compare matching foot labels and nearest timestamps within a configurable tolerance (35 ms initial default). Missing matches remain unverified; no zero substitution or extrapolation. For ankle observations the LiDAR samples form the reference timeline, with camera samples added when there is no nearby LiDAR observation. Nearest matches can reuse a camera sample; the number of matched rows is not a count of independent observations.
+- A 2D side view supports comparison of forward x only, not lateral camera geometry. For calibrated multi-view pose, horizontal x/y can both be compared. z and anatomical joint-angle calculations always come from the original pose data.
 
-Run analysis once per labeled video, then:
+### 2. Cross-validation (independent comparison, not fusion)
 
-```powershell
-python train_example.py labels.csv --feature-dir output\features --model output\gait_demo.joblib
-```
+| Check | Primary and secondary data | Formula and action |
+|---|---|---|
+| Initial contact / toe-off | Load-cell, pressure-derived force, camera heel/toe height | Detect events independently in each stream. Compare like foot and event type. Signed timing difference Δt = t_secondary − t_primary. |
+| Vertical force | Load-cell checkerboard / bilateral force vs pressure-derived force | F_load = Σ F_i; F_pressure = Σ (1000 × pressure_kPa × area_m²). Difference ΔF = F_load − F_pressure. |
+| Centre of pressure (CoP) | Load-cell grid vs pressure mat, when both have loaded finite CoP | CoP = Σ (F_i × position_i) / Σ F_i; difference is Euclidean horizontal separation. Undefined during unloading or if a source has no position data. |
+| Horizontal ankle position | Calibrated camera ankle vs processed LiDAR ankle track | 3D-camera mode: d = sqrt((x_L−x_C)²+(y_L−y_C)²); planar mode: d = abs(x_L−x_C). |
 
-The script reports a subject-held-out evaluation and saves a demo model. With very few subjects, the evaluation is unstable; gather more varied, consented recordings before drawing conclusions. `labels.example.csv` is only a format example, not training data.
+Contact candidate detection uses the same hysteretic force thresholds independently for load-cell and pressure-derived force, and the configured height threshold for a weaker camera proxy. Each foot/event type is matched separately between every available source pair: select smallest absolute time differences first, never reuse a candidate within that pair, and do not match outside the pairing window. A candidate without a match is explicitly labelled unmatched; it may reflect coverage, timing or a missed event and is not automatically a false detection. The pairing window must be selected for the gait protocol so adjacent cycles are not accidentally paired.
 
-## Related public projects and data
+Force and CoP checks use load-cell timestamps with nearest pressure frames per foot; unmatched pressure-only times are not counted as independent checks. They are the same physical load measured two ways: **never add the readings**. Vertical force for downstream calculations remains the load-cell measurement where supplied, otherwise pressure-derived force. CoP and regional pressure results are retained separately.
 
-- [igait-niu/igait-mediapipe](https://github.com/igait-niu/igait-mediapipe) shows a MediaPipe/OpenCV pose extraction pipeline and skeleton-only output.
-- [nihalanas/gait-analysis](https://github.com/nihalanas/gait-analysis) demonstrates joint-angle estimation and CSV export.
-- [AbnerHqC/GaitSet](https://github.com/AbnerHqC/GaitSet) is a research gait-recognition model whose input is silhouette sequences. It is a separate deep-learning route; this starter exports pose features and does not directly run GaitSet.
-- [CASIA Gait Database](http://www.cbsr.ia.ac.cn/english/Gait%20Databases.asp) is a commonly used research dataset. Access and usage restrictions apply; use data only under the dataset's terms and applicable consent/privacy rules.
+Default **experimental** thresholds are 30 N force difference, 50 mm CoP difference, 80 mm horizontal ankle difference, 50 ms event difference, 150 ms event pairing window, and 35 ms sample matching tolerance. All are editable in the sidebar. These are not validated clinical thresholds and are not fitted to any particular scanner. Reference equipment and calibration trials must establish appropriate thresholds; errors, latency, frame rates, occlusion, body segment geometry and contact assignment affect these checks.
 
-The links above are reference implementations and dataset information, not cloned dependencies. The repository contains no patient video or dataset files.
+### 3. Sensor fusion and source prioritisation
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for bundled software and model licensing references.
+The system distinguishes three operations:
+
+1. **Measurement selection:** use the primary instrument for the measurement it directly measures. Contact events use load-cell force, then pressure-derived force if load data is absent, then camera height proxy if force is absent. Heel rise uses regional pressure before camera height. The vertical tibia event uses the camera. The selected IC/TO events carry their source and an agreement, disagreement, incomplete or not-cross-checked flag; conflicting force timestamps are not silently averaged or discarded. They remain primary measurements requiring review.
+2. **Multimodal timing integration:** use contact events, regional heel unloading, selected horizontal ankle tracks and sagittal tibia angle together to construct the eight ordered gait phases. The algorithm refuses to invent missing phase boundaries; incomplete phases are reported as unavailable. Step/stride heel lengths, step width and speed retain camera geometry; selected ankle displacement is a separate quantity, not a heel-length substitute.
+3. **Optional quantitative horizontal ankle fusion:** enabled only when the operator has calibrated comparable landmarks and independent, approximately unbiased measurement uncertainties. Let C and L be aligned camera and LiDAR positions, and σ_C, σ_L be calibrated positive position standard uncertainties (metres). Use inverse-variance weights w_C = 1/σ_C² and w_L = 1/σ_L². The combined coordinate is (w_C C + w_L L)/(w_C+w_L), applied to comparable axes only. This is not a Kalman filter; there is no motion model, temporal smoothing, covariance estimation or automatic uncertainty calibration. In planar mode only x is fused; available LiDAR y is retained separately from the camera.
+
+By default weighted fusion is **off**: when both position estimates agree under the configured threshold, retain the LiDAR observation; when only one is available, retain that source with a single-source label. If two matched positions exceed the limit, mark disagreement and withhold the selected position instead of averaging inconsistent measurements. Downstream ankle-dependent events and displacements consume the selected tracks (no silent fallback to raw coordinates on a rejected observation). If no valid observations exist near a required event, the quantity is unavailable. Agreement is not proof of anatomical accuracy; both sensors can share systematic error.
+
+### 4. Verification and outputs
+
+The verification tab stores and exports:
+
+- Independent contact candidates and per-source-pair IC/TO matching results, signed time differences, and unmatched candidates.
+- Load-cell/pressure force difference, matched timestamps, CoP difference where defined and per-check statuses.
+- Selected ankle tracks, camera/LiDAR original matched coordinates and timestamps, absolute position difference, chosen source and agreement status.
+- Summary counts of agreement, disagreement, unverified rows and matched observations, plus RMSE = sqrt(mean(Δ²)) for each available check (m, N or s according to the check). RMSE excludes unmatched rows and must be interpreted with coverage counts.
+- Per-cycle verification audit of all supporting observations in the cycle interval, including bilateral contact disagreements, unmatched or unverified contact events, ankle conflicts/single-source observations and force/CoP conflicts. These counts are not a validated confidence score.
+- Configured tolerances, time offsets, fusion mode and supplied uncertainties. An overview warning identifies detected sensor disagreement.
+
+The exported session JSON includes the processed pose, standalone LiDAR tracks, force and pressure frames, selected ankle tracks, independent contact candidates, event comparison, verification summary, per-cycle audit and parameters alongside existing gait cycles, events and angles. Corresponding tables can also be exported as CSV from the verification tab. All tables are local research outputs. No automatic diagnosis, clinician approval workflow, reference gold-standard validation or certified final report is implemented. The synthetic unit tests check numerical logic, missing data and conflict handling, not accuracy on people.
+
+## LiDAR architecture: one scanner versus two
+
+The prototype design currently specifies **one stationary ankle-height 2D LiDAR** with cameras covering the full-body motion. The original alternative was two opposing-side scanners around ankle height (approximately 15–20 cm above the floor), to reduce one-leg occlusion. The one-scanner configuration is a provisional budget/simplicity decision, not a conclusion that the second scanner is unnecessary. One scanner reduces sensor cost, mounting and extrinsic calibration, clock synchronisation and cross-scanner association requirements. It can see both legs when neither is occluded; it cannot see through a nearer leg, clothing, footwear or an obstacle. Camera tracking may fill some gaps but cannot restore unseen LiDAR observations. Validate range/angle accuracy, left/right assignment, coverage and occlusion across the intended walkway before deciding whether a second scanner is needed.
+
+### Raw 2D scans
+
+Update dependencies with `python -m pip install -r requirements.txt`. In Recordings & inputs, select **Process raw LiDAR scans with IOTA**. Upload A and optionally B, each a separate CSV with columns `time_s,angle_deg,range_m`. Use one timestamp per complete sweep. Enter measured calibration for each scanner in order. Review Motion & joints → LiDAR ankle tracks, scan audit and stationary ankle estimates. Processed ankle CSV import remains available.
+
+See [calibration, assumptions and algorithms](METHODS.md#offline-lidar-tracking). This is offline single-walker research software. Live scanner drivers and automatic calibration remain open.

@@ -1,7 +1,3 @@
 # Third-party notices
 
-This project bundles the MediaPipe Pose Landmarker Lite model in its Windows executable. The model is supplied by Google from the official MediaPipe model store and is licensed under Apache License 2.0. See the [model page](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker) and [Apache 2.0 license text](https://www.apache.org/licenses/LICENSE-2.0).
-
-The executable also bundles MediaPipe, OpenCV, NumPy, and other Python packages listed in `requirements.txt`. Their respective license files and notices are distributed by the upstream packages; consult those projects for their current terms. PyInstaller is used at build time and is not bundled as a runtime package.
-
-The gait-analysis source in this repository is licensed under MIT; see `LICENSE`.
+The application installs external dependencies via pip; it does not bundle a model or standalone executable. See requirements.txt for dependency names and upstream licensing information. MediaPipe Pose Landmarker models are obtained separately from Google's official [model documentation](https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker). Respect applicable upstream licenses and notices when redistributing any model, dependency or executable.
